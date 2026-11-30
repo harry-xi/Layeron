@@ -32,7 +32,9 @@ internal sealed class Mask3DModel : INotifyPropertyChanged
         Vector3 center,
         float radius,
         Mask3DGeometry.SurfaceMesh? surface = null,
-        Rgb? color = null)
+        Rgb? color = null,
+        bool canExport = true,
+        bool canLocateVoxel = true)
     {
         Id = id;
         Name = name;
@@ -41,6 +43,8 @@ internal sealed class Mask3DModel : INotifyPropertyChanged
         Center = center;
         Radius = radius;
         Surface = surface;
+        CanExport = canExport;
+        CanLocateVoxel = canLocateVoxel;
         _color = color;
     }
 
@@ -50,10 +54,16 @@ internal sealed class Mask3DModel : INotifyPropertyChanged
     /// <summary>Display name shown in the model list.</summary>
     public string Name { get; }
 
-    /// <summary>One line of provenance: voxels and triangles for a mask, mesh count for an import.</summary>
+    /// <summary>
+    /// One line of provenance: voxels and triangles for a mask; mesh count for glTF/GLB and triangle
+    /// count for STL.
+    /// </summary>
     public string Detail { get; }
 
-    /// <summary>The node handed to the scene. A mask surface is a <c>Mesh</c>, an import is a <c>Model</c>.</summary>
+    /// <summary>
+    /// The node handed to the scene. Mask surfaces and STL imports are a <c>Mesh</c>; a glTF/GLB
+    /// import keeps the <c>Model</c> its loader built.
+    /// </summary>
     public Node Content { get; }
 
     /// <summary>Centre of the bounding sphere used when framing all visible models.</summary>
@@ -62,7 +72,10 @@ internal sealed class Mask3DModel : INotifyPropertyChanged
     /// <summary>Radius of that bounding sphere.</summary>
     public float Radius { get; }
 
-    /// <summary>The extracted surface, kept only when this model can be written back out.</summary>
+    /// <summary>
+    /// The extracted or parsed surface. Mask surfaces, contributed models and STL imports all carry
+    /// one; a glTF/GLB import has none because its geometry lives in the loader's model.
+    /// </summary>
     public Mask3DGeometry.SurfaceMesh? Surface { get; }
 
     /// <summary>
@@ -90,8 +103,19 @@ internal sealed class Mask3DModel : INotifyPropertyChanged
         }
     }
 
-    /// <summary>STL/GLB export needs the authored surface; an imported file is already on disk.</summary>
-    public bool CanExport => Surface is not null;
+    /// <summary>
+    /// Whether the row offers STL/GLB export. Extracted and contributed surfaces can be written back
+    /// out; an imported file stays as it is on disk.
+    /// </summary>
+    public bool CanExport { get; }
+
+    /// <summary>
+    /// Whether clicking the model moves the crosshair to a voxel. All models in the scene share the
+    /// volume's world frame; a clicked point is mapped with <see cref="Mask3DScene.VoxelAt"/>, which
+    /// clamps file coordinates that fall outside the volume. Exports produced by this plugin are
+    /// already in that frame, so a re-imported mask or smoothed model locates exactly.
+    /// </summary>
+    public bool CanLocateVoxel { get; }
 
     /// <summary>Whether the node is part of the rendered scene.</summary>
     public bool IsVisible
@@ -137,6 +161,12 @@ internal sealed class Mask3DModelManager
     /// </summary>
     private static readonly Rgb ContributedColor = Rgb.FromBytes(90, 170, 230);
 
+    /// <summary>
+    /// Neutral albedo for a mesh imported from a file that carries no material. STL has no colour,
+    /// and leaving the mesh without a BaseColor channel would render it unlit.
+    /// </summary>
+    private static readonly Rgb ImportedSurfaceColor = Rgb.FromBytes(190, 190, 195);
+
     private readonly ObservableCollection<Mask3DModel> _models = [];
     private int _nextId;
 
@@ -160,6 +190,35 @@ internal sealed class Mask3DModelManager
         string name,
         string detail,
         Mask3DScene.GeometryBuffers? buffers = null)
+        => AddSurfaceCore(surface, color, name, detail, buffers, canExport: true, canLocateVoxel: true);
+
+    /// <summary>
+    /// Adds a mesh parsed from a file (currently STL) with a neutral default colour. The surface is
+    /// kept for snapshots and future transforms, and clicks locate the containing voxel like a mask
+    /// surface: the scene's world space is the volume frame, so a file exported from this plugin -
+    /// or any file already authored in that frame - maps straight back to volume coordinates.
+    /// </summary>
+    public Mask3DModel AddImportedSurface(
+        Mask3DGeometry.SurfaceMesh surface,
+        string name,
+        string detail)
+        => AddSurfaceCore(
+            surface,
+            ImportedSurfaceColor,
+            name,
+            detail,
+            buffers: null,
+            canExport: false,
+            canLocateVoxel: true);
+
+    private Mask3DModel AddSurfaceCore(
+        Mask3DGeometry.SurfaceMesh surface,
+        Rgb color,
+        string name,
+        string detail,
+        Mask3DScene.GeometryBuffers? buffers,
+        bool canExport,
+        bool canLocateVoxel)
     {
         ArgumentNullException.ThrowIfNull(surface);
 
@@ -175,7 +234,9 @@ internal sealed class Mask3DModelManager
             surface.Center,
             MathF.Max(surface.Radius, Mask3DScene.MinRadius),
             surface,
-            color);
+            color,
+            canExport,
+            canLocateVoxel);
 
         Add(model);
         return model;
@@ -200,7 +261,9 @@ internal sealed class Mask3DModelManager
             detail,
             model,
             bounds.Center,
-            MathF.Max(bounds.Size.Length() * 0.5f, Mask3DScene.MinRadius));
+            MathF.Max(bounds.Size.Length() * 0.5f, Mask3DScene.MinRadius),
+            canExport: false,
+            canLocateVoxel: true);
 
         Add(entry);
         return entry;

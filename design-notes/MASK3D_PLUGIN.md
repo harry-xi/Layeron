@@ -17,7 +17,7 @@
 | `Layeron.Plugins.Model3D` 插件（降采样 + Marching Cubes 重建，纯 CPU） | ✅ 完成，正确可复用 |
 | HelixToolkit.Nex 1.2.0 | ❌ **放弃**：第一帧必抛 `TypeLoadException`（引擎自身缺陷，见 §4.6），且 nuget 上无更高版本 |
 | 3D 渲染（**Aura3D**） | ✅ 完成：OpenGL 经 Avalonia 合成、正交轨道相机、按需重绘；**不引入 Vulkan/D3D 互操作** |
-| glTF/GLB 导入 | ✅ 完成：`Aura3D.Model.GltfLoader` 加载到同一视口，与掩膜表面共用相机/交互 |
+| glTF/GLB/STL 导入 | ✅ 完成：glTF/GLB 走 `Aura3D.Model.GltfLoader`，STL 走内置解析器；都进入同一视口，与掩膜表面共用相机/交互 |
 | 模型管理面板 | ✅ 完成：独立 `ToolContribution`（右侧坞），负责创建/导入/显隐/删除/导出 |
 | 多模型同时显示 | ✅ 完成：文档只做视口，渲染管理器持有的全部模型；相机按可见模型并集取景 |
 | 场景转换与取景的单元测试 | ✅ 覆盖表面→`Geometry`、法线/索引、双面材质与 sRGB、正交取景、灯光朝向 |
@@ -66,6 +66,7 @@ Layeron.Plugins.Model3D/
 ├─ MarchingCubesTable.cs            256 行三角查找表 + 立方体几何
 ├─ MarchingCubes.cs                 游走立方体：局部精确距离 + 块活跃，分 Z 带并行
 ├─ Mask3DScene.cs                   表面 → Aura3D 节点、并集取景、灯光朝向（纯数据，可无窗口单测）
+├─ Mask3DStl.cs                     二进制 / ASCII STL 读取为逐面法线表面（纯数据，可单测）
 ├─ Mask3DExport.cs                  二进制 STL / GLB 写出（纯数据，可单测）
 ├─ Mask3DViewport.cs                Aura3DView + 轨道相机 + 指针输入 + 按需重绘 + 多节点同步
 ├─ Mask3DToolView.axaml(.cs)        管理面板：创建、导入、模型列表、显隐/删除/导出
@@ -141,10 +142,10 @@ Layeron.Plugins.Model3D/
 - **导出**：管理面板"导出选中…"把选中的掩膜表面写成**二进制 STL**（50 B/面，网格/切片工具直接可用）或 **GLB**
   （保留逐面法线与掩膜颜色；SharpGLTF 本就在插件私有依赖里）。导出使用创建时的表面，不重新抽取；坐标与视口一致
   （原始体素单位，原点在采样盒角上）。导入的 glTF 不可导出（原文件本来就在磁盘上，重编码只会丢数据）。
-- **点击定位**：左键单击（移动 ≤4 DIP，不是拖拽）掩膜表面时，用 `Aura3DViewBase.PickClosestAt` 取到节点与
+- **点击定位**：左键单击（移动 ≤4 DIP，不是拖拽）模型表面时，用 `Aura3DViewBase.PickAt` 取到节点与
   `WorldPosition`；节点反查所属 `Mask3DModel`，世界坐标经 `Mask3DScene.VoxelAt` 变成体素索引，再调用
   `IVolumeService.SetCrosshair`，三个切片视图一起跳转。只在松手时拾取（基类的按下拾取会在每次开始旋转时触发），
-  导入模型保留文件坐标、不参与定位。
+  所有模型（包括导入的 STL/glTF）都参与定位：场景世界坐标按体数据帧解释并夹取到体素范围。
 - **颜色**：模型列表为每个模型保存一个颜色，选中后可用 `ColorPicker` 修改。掩膜表面默认取掩膜层颜色；
   改色只替换材质的 1×1 `BaseColor` 纹理（`Mask3DScene.ApplyColor`），不重建几何，也不动相机。
   导入的 glTF 初始不覆盖材质（列表色块为空）；一旦设置颜色，会对它的**所有网格**写入同一个纯色 BaseColor——
@@ -160,8 +161,11 @@ Layeron.Plugins.Model3D/
   “首次拖拽前模型没有光照”。
 - **线程**：场景内容在 UI 线程构建与增删，引擎在渲染线程出帧（与上游 `CameraController` 的用法一致）；
   算法仍在 `Task.Run` 上跑，新请求取消旧请求。
-- **glTF 导入**：管理面板"导入模型…"用 `ModelLoader.LoadGlbModel/LoadGltfModel` 解析（后台线程），
+- **glTF/GLB 导入**：管理面板"导入…"用 `ModelLoader.LoadGlbModel/LoadGltfModel` 解析（后台线程），
   作为**新模型加入列表**（不再替换当前内容）——这就是 `Aura3D.Model.GltfLoader` 的用途。
+- **STL 导入**：同一入口按扩展名分流到 `Mask3DStl.Read`（后台线程）。二进制按 50 字节/面读取，
+  ASCII 按 `vertex` 标记扫描；两者都输出逐面法线的 `SurfaceMesh`，再复用掩膜表面的节点/取景/改色通路。
+  STL 没有材质，导入时给中性默认色；导入后与掩膜表面一样参与点击定位，场景世界坐标按体数据帧解释并夹取，不重复导出。
 - **部署**：Aura3D.Core/Avalonia/Model.GltfLoader 与 Silk.NET、SharpGLTF 等作为插件私有依赖随插件目录走；
   Avalonia/Skia 栈由宿主提供，构建后从插件目录裁掉，避免第二份副本。Aura3D 的 macOS ANGLE dylib 在非 macOS
   构建里用 `Aura3DAngleMacosTargetsSkip` 跳过（`libGLESv2.dylib` 单文件约 20 MB）。最终 **16 个文件 / 约 4.0 MB**。
@@ -297,7 +301,7 @@ dotnet run
 | 重绘 | 按需重绘（`AutoRequestNextFrameRendering = false`），静态场景空闲时零 GPU 负载 |
 | 线程 | 内容在 UI 线程构建与增删，引擎在渲染线程出帧；降采样、局部距离计算、表面抽取和顶点流构建都在后台任务上，新请求取消旧请求，面板仍可管理已有模型 |
 | 交互 | 左键拖拽旋转、Shift+左键平移、滚轮缩放 |
-| 导入 | `Aura3D.Model.GltfLoader` 加载 `.glb` / `.gltf`，与掩膜共用相机 |
+| 导入 | `.glb` / `.gltf` 走 `Aura3D.Model.GltfLoader`，`.stl` 走内置二进制/ASCII 解析器；与掩膜共用相机 |
 | 部署 | 16 个文件 / 约 4.0 MB：插件私有 Aura3D/Silk.NET/SharpGLTF；Avalonia/Skia 由宿主提供并在构建后裁掉 |
 
 **接口稳定性**：`Mask3DGeometry`（降采样 + 表面重建）仍与渲染器无关；引擎相关部分收敛在
@@ -387,8 +391,8 @@ Aura3D 用 GPU 出图并自带 Blinn-Phong 管线与 glTF 加载器；且它走 
 - **颜色**：模型列表增加色块与 `ColorPicker`；`Mask3DModelManager.SetColor` 替换节点材质的 BaseColor 纹理并触发重绘，
   导入模型则对每个网格应用同一个纯色（`Mask3DScene.ApplyColor`）。色块使用 `Avalonia.Controls.ColorPicker`
   （宿主已携带，插件只做编译期引用）。
-- **点击定位**：视口在松手时拾取模型表面（`PickClosestAt`），文档把命中的掩膜模型世界坐标映射为体素索引，
-  通过新增的 `IVolumeService.SetCrosshair` 移动共享十字准线；导入模型不参与。
+- **点击定位**：视口在松手时拾取模型表面（`PickAt`），文档把命中的模型世界坐标映射为体素索引，
+  通过新增的 `IVolumeService.SetCrosshair` 移动共享十字准线；导入模型同样参与，坐标按体数据帧解释并夹取。
 - **工程**：`CopyLocalLockFileAssemblies` 打开；Avalonia/Skia 运行时资产仍排除；非 macOS 构建用
   `Aura3DAngleMacosTargetsSkip` 跳过 Aura3D 的 ANGLE dylib（`libGLESv2.dylib` 单文件约 20 MB）；
   构建后裁掉宿主已携带的 Skia 栈，避免插件目录出现第二份。
@@ -549,3 +553,45 @@ public interface IModel3DModelList
 - 管理器/适配器测试：多网格贡献合并为一个可导出模型、快照跟随颜色/可见性、按 Id 删除。
 - 插件加载测试：先加载平滑插件（无 provider）不报错也不加面板；再加载 3D 插件后平滑面板出现；
   全部卸载后扩展点消失且加载上下文可回收。
+
+---
+
+## 11. 2026-11-30：STL 导入
+
+### 11.1 目标与边界
+
+模型预览原先只能导入 glTF/GLB。STL 是切片、打印和网格编辑工具最常用的交换格式，因此"导入…"
+现在接受 `.stl`，并与 glTF/GLB 一样作为**新模型加入列表**，不替换已有内容。
+
+STL 只有三角面与逐面法线，没有场景图、材质或纹理。读取后直接转换成掩膜通路使用的
+`Mask3DGeometry.SurfaceMesh`，因此渲染、取景、显隐、改色、快照与列表行为全部复用
+（`Mask3DModelManager.AddImportedSurface`）。
+
+### 11.2 解析规则（`Mask3DStl`）
+
+- **格式判别**：文件至少 84 字节时按偏移 80 的三角形数量检查 `84 + 50n`。精确匹配优先于
+  ASCII 的 `solid` 关键字，因此"头部以 solid 开头的二进制 STL"也能正确识别；长度不精确但
+  声明数量仍能容纳时按二进制处理。否则以 `solid` 开头视为 ASCII。
+- **二进制**：每面 50 字节（法线 + 三个顶点 + 2 字节属性计数），小端浮点。
+- **ASCII**：扫描 `vertex x y z` 三元组，忽略 `solid` / `facet` / `loop` 排版差异。
+- **法线**：每个三角形输出三个独立顶点，保持 STL 的平面着色；法线优先由绕序推导，绕序退化时
+  才使用文件里的面法线。这样即使写入方留下零法线或方向错误的法线，光照仍与几何一致。
+- **校验**：空文件、没有三角面、顶点数不是 3 的倍数、非有限坐标、声明数量超出 `int` 容量都会
+  抛出 `InvalidDataException`，由面板计入"失败"并写日志，不会影响同批其他文件。
+
+### 11.3 列表语义
+
+- `Mask3DModel` 现在显式区分两个能力：
+  - `CanExport`：只有掩膜表面与插件贡献的表面可写回 STL/GLB；导入文件保留磁盘原文件。
+  - `CanLocateVoxel`：所有场景模型都参与"单击定位十字准线"；导入模型按体数据帧解释世界坐标并夹取。
+- STL 没有材质，导入行使用中性默认色（`190,190,195`）建立 `BaseColor`，否则没有颜色通道的
+  网格在引擎里只会得到无光照结果。
+
+### 11.4 验证
+
+- `Mask3DStlTests`：二进制经 `Mask3DExport.WriteStl` 往返（面数、顶点顺序、逐面法线）、
+  "solid" 头部二进制识别、ASCII 两面读取与包围盒、空/截断文件拒绝。
+- `Mask3DModelManagerTests.AddImportedSurface_KeepsTheSurfaceAndLocatesByVolumeCoordinates`：
+  导入 STL 可被其他插件读取，不可导出，但和掩膜表面一样参与体素定位，且有默认颜色。
+- `dotnet build Layeron.Plugin.Test` 零警告零错误；`dotnet test --filter "FullyQualifiedName~Mask3D"`
+  共 78 个用例通过。

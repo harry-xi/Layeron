@@ -163,9 +163,9 @@ public sealed partial class Mask3DToolView : UserControl, IDisposable
     private async void OnGenerateClick(object? sender, RoutedEventArgs e) => await GenerateAsync();
 
     /// <summary>
-    /// Loads one or more glTF/GLB files and adds them to the model list. Parsing runs off the UI
-    /// thread because reading external buffers and building the scene is file work; tangent
-    /// completion and the manager entry happen back on the UI thread.
+    /// Loads one or more glTF/GLB/STL files and adds them to the model list. Parsing runs off the UI
+    /// thread because reading external buffers, triangles and building the scene is file work;
+    /// tangent completion and the manager entry happen back on the UI thread.
     /// </summary>
     private async void OnImportClick(object? sender, RoutedEventArgs e)
     {
@@ -183,7 +183,7 @@ public sealed partial class Mask3DToolView : UserControl, IDisposable
                 Title = "导入 3D 模型",
                 // Several files can be selected in one dialog; they are appended in the order chosen.
                 AllowMultiple = true,
-                FileTypeFilter = [GltfFileType],
+                FileTypeFilter = [GltfFileType, StlFileType],
             });
         }
         catch (Exception ex)
@@ -221,14 +221,33 @@ public sealed partial class Mask3DToolView : UserControl, IDisposable
 
                 try
                 {
-                    var model = await Task.Run(() => LoadModel(path));
-                    if (_disposed)
-                        return;
+                    // STL has no scene graph or material of its own, so it is parsed straight into
+                    // the surface representation the mask path already uses. glTF/GLB keeps the
+                    // loader's model because it can carry several meshes and materials.
+                    Mask3DModel entry;
 
-                    var entry = models.AddImported(
-                        model,
-                        Path.GetFileNameWithoutExtension(path),
-                        $"glTF · {model.Meshes.Count:N0} 个网格");
+                    if (string.Equals(Path.GetExtension(path), ".stl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var surface = await Task.Run(() => Mask3DStl.Read(path));
+                        if (_disposed)
+                            return;
+
+                        entry = models.AddImportedSurface(
+                            surface,
+                            Path.GetFileNameWithoutExtension(path),
+                            $"STL · {surface.TriangleCount:N0} 三角面");
+                    }
+                    else
+                    {
+                        var model = await Task.Run(() => LoadModel(path));
+                        if (_disposed)
+                            return;
+
+                        entry = models.AddImported(
+                            model,
+                            Path.GetFileNameWithoutExtension(path),
+                            $"glTF · {model.Meshes.Count:N0} 个网格");
+                    }
 
                     lastEntry = entry;
                     loaded++;

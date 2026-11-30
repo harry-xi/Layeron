@@ -109,7 +109,7 @@
           <Button x:Name="ShowViewButton" Grid.Column="3" Classes="compact" Content="3D 视图"
                   ToolTip.Tip="打开只显示 3D 场景的文档标签页" />
           <Button x:Name="ImportButton" Grid.Column="4" Classes="compact" Content="导入…"
-                  ToolTip.Tip="可以一次选择多个 glTF / GLB 文件" />
+                  ToolTip.Tip="可以一次选择多个 glTF / GLB / STL 文件" />
         </Grid>
       </Border>
 

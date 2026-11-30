@@ -30,11 +30,28 @@ public sealed class Mask3DModelManagerTests
         Assert.AreSame(model, models.Models[0]);
         Assert.AreEqual("掩膜", model.Name);
         Assert.IsTrue(model.CanExport);
+        Assert.IsTrue(model.CanLocateVoxel, "a mask surface is in volume coordinates");
         Assert.IsNotNull(model.Surface);
         Assert.AreEqual(12, model.Surface!.TriangleCount);
         Assert.AreEqual(0.5f, model.Center.X, 1e-4f, "surface coordinates are volume coordinates");
         Assert.AreEqual(0.5f, model.Center.Y, 1e-4f);
         Assert.AreEqual(0.5f, model.Center.Z, 1e-4f);
+    }
+
+    [TestMethod]
+    public void AddImportedSurface_KeepsTheSurfaceAndLocatesByVolumeCoordinates()
+    {
+        var models = new Mask3DModelManager();
+        var surface = SingleVoxel();
+
+        var entry = models.AddImportedSurface(surface, "part", "STL · 12 三角面");
+
+        Assert.AreSame(surface, entry.Surface, "the surface stays available to other plugins");
+        Assert.IsFalse(entry.CanExport, "an imported STL already exists on disk");
+        Assert.IsTrue(entry.CanLocateVoxel, "scene coordinates are volume coordinates");
+        Assert.IsNotNull(entry.Color, "STL carries no material, so it needs a visible default colour");
+        Assert.AreEqual("STL · 12 三角面", entry.Detail);
+        Assert.AreEqual(12, entry.Surface!.TriangleCount);
     }
 
     [TestMethod]
@@ -175,6 +192,7 @@ public sealed class Mask3DModelManagerTests
 
         Assert.AreSame(model, entry.Content);
         Assert.IsFalse(entry.CanExport, "an imported file is already on disk");
+        Assert.IsTrue(entry.CanLocateVoxel, "the scene's world space is the volume frame");
         Assert.IsNull(entry.Surface);
         Assert.AreEqual(1f, entry.Center.X, 1e-4f, "the model is centred on its own bounds");
         Assert.IsTrue(entry.Radius > 1f);
