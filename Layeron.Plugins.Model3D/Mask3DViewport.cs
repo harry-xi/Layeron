@@ -8,6 +8,7 @@ using Aura3D.Core.Resources;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Media;
 using AuraColor = System.Drawing.Color;
 using AuraTexture = Aura3D.Core.Resources.Texture;
 using Mask3DGeometry = Layeron.Plugins.Model3D.Mask3DGeometry;
@@ -62,6 +63,9 @@ public sealed class Mask3DViewport : Aura3DView
     /// <summary>The key light, kept at a fixed angle to the camera (see <see cref="ApplyCamera"/>).</summary>
     private DirectionalLight? _keyLight;
 
+    /// <summary>Backdrop shown behind the models; the document's colour picker replaces it.</summary>
+    private Color _backgroundColor = Color.FromRgb(28, 30, 34);
+
     private Vector3 _target = Vector3.Zero;
     private float _radius = 1f;
 
@@ -83,6 +87,19 @@ public sealed class Mask3DViewport : Aura3DView
     /// services.
     /// </summary>
     internal event Action<Mask3DModel, Vector3>? SurfacePicked;
+
+    /// <summary>
+    /// The crosshair figure is owned and cached by the viewport: it is created once, added to each
+    /// scene the control creates, and then only its transform changes. That keeps a crosshair drag
+    /// allocation-free and lets the mark participate in normal depth testing.
+    /// </summary>
+    private Mask3DScene.CrosshairMarker? _crosshairMarker;
+
+    private bool _showCrosshair = true;
+    private bool _hasCrosshair;
+    private int _crosshairX;
+    private int _crosshairY;
+    private int _crosshairZ;
 
     public Mask3DViewport()
     {
@@ -139,6 +156,111 @@ public sealed class Mask3DViewport : Aura3DView
         }
     }
 
+    /// <summary>The backdrop colour currently applied (or queued until the scene is initialized).</summary>
+    internal Color BackgroundColor => _backgroundColor;
+
+    /// <summary>
+    /// Replaces the viewport backdrop. Recreating the one-pixel texture is how Aura3D accepts a flat
+    /// colour, and the scene setter invalidates the IBL caches derived from the old background.
+    /// </summary>
+    internal void SetBackgroundColor(Color color)
+    {
+        if (_backgroundColor == color)
+            return;
+
+        _backgroundColor = color;
+        ApplyBackground();
+    }
+
+    private void ApplyBackground()
+    {
+        if (Scene is not { } scene)
+            return;
+
+        var background = AuraTexture.CreateFromColor(AuraColor.FromArgb(
+            _backgroundColor.A,
+            _backgroundColor.R,
+            _backgroundColor.G,
+            _backgroundColor.B));
+        background.SetIsGammaSpace(true);
+        scene.Background = background;
+        RequestNextFrameRendering();
+    }
+
+    /// <summary>Moves the in-scene crosshair marker to a voxel; geometry stays cached.</summary>
+    internal void SetCrosshair(int x, int y, int z)
+    {
+        _crosshairX = x;
+        _crosshairY = y;
+        _crosshairZ = z;
+        _hasCrosshair = true;
+        ApplyCrosshairMarker();
+    }
+
+    /// <summary>Hides the marker when the session has no main volume.</summary>
+    internal void ClearCrosshair()
+    {
+        if (!_hasCrosshair)
+            return;
+
+        _hasCrosshair = false;
+        ApplyCrosshairMarker();
+    }
+
+    /// <summary>Shows or hides the marker without discarding its cached nodes.</summary>
+    internal void SetCrosshairVisible(bool visible)
+    {
+        if (_showCrosshair == visible)
+            return;
+
+        _showCrosshair = visible;
+        ApplyCrosshairMarker();
+    }
+
+    /// <summary>
+    /// Adds the cached marker root to the current scene if needed. Scene rebuilds (a tab detach or a
+    /// new GL context) leave the node object intact but clear its ownership, so re-adding is cheap.
+    /// </summary>
+    private void EnsureCrosshairMarker()
+    {
+        if (Scene is not { } scene)
+            return;
+
+        _crosshairMarker ??= Mask3DScene.CreateCrosshairMarker();
+
+        if (_crosshairMarker.Root.CurrentScene is null)
+            scene.AddNode(_crosshairMarker.Root);
+    }
+
+    /// <summary>Pushes the current voxel, visibility and view-relative size onto the marker.</summary>
+    private void ApplyCrosshairMarker()
+    {
+        if (Scene is null)
+            return;
+
+        EnsureCrosshairMarker();
+
+        if (_crosshairMarker is not { } marker)
+            return;
+
+        if (!_hasCrosshair)
+        {
+            marker.Root.Enable = false;
+            RequestNextFrameRendering();
+            return;
+        }
+
+        Mask3DScene.ApplyCrosshairMarker(
+            marker,
+            _crosshairX,
+            _crosshairY,
+            _crosshairZ,
+            (float)_viewHeight,
+            _showCrosshair);
+
+        RequestNextFrameRendering();
+    }
+
     /// <summary>
     /// Mirrors the manager's model list into the scene: new models are added, removed ones are taken
     /// out, and the camera reframes only when the list of ids changed.
@@ -178,7 +300,11 @@ public sealed class Mask3DViewport : Aura3DView
         base.OnAttachedToVisualTree(e);
 
         if (Scene is not null)
+        {
+            EnsureCrosshairMarker();
+            ApplyCrosshairMarker();
             ApplyModels();
+        }
     }
 
     /// <summary>
@@ -208,6 +334,9 @@ public sealed class Mask3DViewport : Aura3DView
         {
             foreach (var node in _nodes.Values)
                 Mask3DScene.RemoveModel(scene, node);
+
+            if (_crosshairMarker is { } marker && ReferenceEquals(marker.Root.CurrentScene, scene))
+                scene.RemoveNode(marker.Root);
         }
 
         _nodes.Clear();
@@ -226,9 +355,7 @@ public sealed class Mask3DViewport : Aura3DView
         scene.ShowGrid = false;
         scene.ShowAxisGizmo = false;
 
-        var background = AuraTexture.CreateFromColor(AuraColor.FromArgb(255, 28, 30, 34));
-        background.SetIsGammaSpace(true);
-        scene.Background = background;
+        ApplyBackground();
 
         // The engine's default ambient of 0.1 is too dark for faces turned away from the key light.
         scene.PipelineSettings.AmbientIntensity = Mask3DScene.AmbientIntensity;
@@ -245,6 +372,8 @@ public sealed class Mask3DViewport : Aura3DView
         _keyLight = light;
 
         ApplyModels();
+        EnsureCrosshairMarker();
+        ApplyCrosshairMarker();
         ApplyCamera();
     }
 
@@ -334,6 +463,9 @@ public sealed class Mask3DViewport : Aura3DView
             light.RotationDegrees = Mask3DScene.RotationDegreesFor(
                 Mask3DScene.LightForwardFor(direction, camera.Up, camera.Right));
 
+        if (_crosshairMarker is { } marker)
+            Mask3DScene.ApplyCrosshairMarkerScale(marker, (float)_viewHeight);
+
         RequestNextFrameRendering();
     }
 
@@ -419,14 +551,25 @@ public sealed class Mask3DViewport : Aura3DView
             PickSurface(position);
     }
 
-    /// <summary>Picks the closest surface at a click and reports which model it belongs to.</summary>
+    /// <summary>
+    /// Picks the closest model surface at a click. The crosshair marker is scene geometry too, and it
+    /// sits right where the user is inspecting - so the closest hit is often the marker itself. The
+    /// click must keep moving the crosshair as before, which means walking the hit list until a node
+    /// that belongs to a model is found instead of stopping at the marker.
+    /// </summary>
     private void PickSurface(Point position)
     {
-        if (Scene is null || PickClosestAt(position.X, position.Y) is not { } hit)
+        if (Scene is null)
             return;
 
-        if (FindOwner(hit.Node) is { } model)
-            SurfacePicked?.Invoke(model, hit.WorldPosition);
+        foreach (var hit in PickAt(position.X, position.Y))
+        {
+            if (FindOwner(hit.Node) is { } model)
+            {
+                SurfacePicked?.Invoke(model, hit.WorldPosition);
+                return;
+            }
+        }
     }
 
     /// <summary>

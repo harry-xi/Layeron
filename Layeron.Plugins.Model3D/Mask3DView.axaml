@@ -6,6 +6,51 @@
              mc:Ignorable="d" d:DesignWidth="720" d:DesignHeight="520"
              x:Class="Layeron.Plugins.Model3D.Mask3DView">
 
+  <UserControl.Styles>
+    <!--
+      The 3D view is a canvas, so the controls float above it on a translucent strip instead of
+      taking a toolbar row away from the model. Transparent buttons keep the strip quiet until hover.
+    -->
+    <Style Selector="Button.viewportTool, ToggleButton.viewportTool">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="MinWidth" Value="24" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.viewportTool:pointerover, ToggleButton.viewportTool:pointerover">
+      <Setter Property="Background" Value="{DynamicResource LayeronHoverBrush}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="ToggleButton.viewportTool:checked">
+      <Setter Property="Background" Value="{DynamicResource LayeronSelectionBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LayeronAccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource LayeronAccentBrush}" />
+    </Style>
+
+    <!-- Preset chips in the background flyout: the chip itself is the colour sample. -->
+    <Style Selector="Button.preset">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="MinWidth" Value="24" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ThemeBorderHighBrush}" />
+      <Setter Property="Margin" Value="0,0,5,5" />
+    </Style>
+    <Style Selector="Button.preset:pointerover">
+      <Setter Property="BorderBrush" Value="{DynamicResource LayeronAccentBrush}" />
+    </Style>
+  </UserControl.Styles>
+
   <!--
     The document is only the 3D view. Creation, import and the model list live in the "3D 模型" tool
     panel; this tab renders whatever that panel's model manager holds.
@@ -23,6 +68,75 @@
         <TextBlock Text="没有模型" FontWeight="SemiBold" HorizontalAlignment="Center" />
         <TextBlock Text="在“3D 模型”面板中生成或导入模型。" FontSize="12" Opacity="0.7"
                    HorizontalAlignment="Center" />
+      </StackPanel>
+    </Border>
+
+    <!--
+      Overlay view controls. The strip itself is only one button wide and is hit-testable only over
+      its own bounds; the viewport receives every click outside it.
+    -->
+    <Border HorizontalAlignment="Left" VerticalAlignment="Center"
+            Margin="8,0,0,0" Padding="0"
+            Background="{DynamicResource LayeronSurfaceRaisedBrush}"
+            BorderBrush="{DynamicResource LayeronCardBorderBrush}"
+            BorderThickness="1"
+            CornerRadius="6"
+            BoxShadow="0 2 8 0 #33000000">
+      <StackPanel Spacing="0">
+
+        <ToggleButton x:Name="CrosshairToggle"
+                      Classes="viewportTool"
+                      IsChecked="True"
+                      ToolTip.Tip="显示或隐藏 3D 十字准线">
+          <PathIcon Width="12" Height="12"
+                    Data="M7,0 H9 V7 H16 V9 H9 V16 H7 V9 H0 V7 H7 Z" />
+        </ToggleButton>
+
+        <Button x:Name="BackgroundButton"
+                Classes="viewportTool"
+                ToolTip.Tip="更改 3D 视图背景颜色">
+          <Grid Width="14" Height="14">
+            <PathIcon Width="12" Height="12"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M8,1 C8,1 3,7 3,10.2 A5,5 0 1 0 13,10.2 C13,7 8,1 8,1 Z" />
+            <Border x:Name="BackgroundSwatch"
+                    Width="6" Height="6"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    CornerRadius="3"
+                    BorderBrush="{DynamicResource ThemeForegroundBrush}" BorderThickness="1"
+                    Background="#FF1C1E22" />
+          </Grid>
+          <Button.Flyout>
+            <Flyout Placement="Right">
+              <StackPanel Spacing="8" Width="200">
+                <TextBlock Text="3D 视图背景" FontSize="11" Opacity="0.7" />
+                <WrapPanel>
+                  <Button Classes="preset" Background="#FF1C1E22" Tag="#FF1C1E22"
+                          ToolTip.Tip="深灰（默认）" Click="OnBackgroundPresetClick" />
+                  <Button Classes="preset" Background="#FF000000" Tag="#FF000000"
+                          ToolTip.Tip="黑色" Click="OnBackgroundPresetClick" />
+                  <Button Classes="preset" Background="#FF2A3340" Tag="#FF2A3340"
+                          ToolTip.Tip="蓝灰" Click="OnBackgroundPresetClick" />
+                  <Button Classes="preset" Background="#FFE8EAED" Tag="#FFE8EAED"
+                          ToolTip.Tip="浅灰" Click="OnBackgroundPresetClick" />
+                  <Button Classes="preset" Background="#FFF4F1EA" Tag="#FFF4F1EA"
+                          ToolTip.Tip="暖白" Click="OnBackgroundPresetClick" />
+                </WrapPanel>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox x:Name="HexColorBox" PlaceholderText="#RRGGBB"
+                           FontSize="11" VerticalContentAlignment="Center"
+                           KeyDown="OnHexColorKeyDown" TextChanged="OnHexColorTextChanged" />
+                  <Button Grid.Column="1" Classes="compact" Content="应用"
+                          Click="OnHexApplyClick" />
+                </Grid>
+                <TextBlock x:Name="HexColorError" Text="请输入 #RRGGBB 或 #RGB"
+                           FontSize="10.5" IsVisible="False"
+                           Foreground="{DynamicResource LayeronDangerBrush}" />
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+
       </StackPanel>
     </Border>
 

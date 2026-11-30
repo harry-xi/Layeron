@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Threading;
+using Aura3D.Core.Geometries;
 using Aura3D.Core.Nodes;
 using Aura3D.Core.Renderers;
 using Aura3D.Core.Resources;
@@ -257,6 +258,45 @@ public sealed class Mask3DSceneTests
         Assert.AreEqual((1, 2, 3), Mask3DScene.VoxelAt(new Vector3(1.9f, 2.0f, 3.5f), 10, 12, 14));
         Assert.AreEqual((0, 0, 0), Mask3DScene.VoxelAt(new Vector3(-5f, -0.1f, -100f), 10, 12, 14));
         Assert.AreEqual((9, 11, 13), Mask3DScene.VoxelAt(new Vector3(10f, 12f, 13.9f), 10, 12, 14));
+    }
+
+    [TestMethod]
+    public void CrosshairMarker_HasASphereAndThreeAxisSticks()
+    {
+        var marker = Mask3DScene.CreateCrosshairMarker();
+
+        Assert.AreEqual(4, marker.Root.Children.Count);
+        Assert.IsInstanceOfType(marker.Sphere.Geometry, typeof(SphereGeometry));
+        Assert.IsInstanceOfType(marker.X.Geometry, typeof(CylinderGeometry));
+        Assert.IsInstanceOfType(marker.Y.Geometry, typeof(CylinderGeometry));
+        Assert.IsInstanceOfType(marker.Z.Geometry, typeof(CylinderGeometry));
+
+        // A cylinder is built along +Y. The X stick rolls -90° around Z, the Z stick pitches +90°.
+        Assert.AreEqual(-90f, marker.X.RotationDegrees.Z, 1e-4f);
+        Assert.AreEqual(0f, marker.Y.RotationDegrees.X, 1e-4f);
+        Assert.AreEqual(90f, marker.Z.RotationDegrees.X, 1e-4f);
+    }
+
+    [TestMethod]
+    public void CrosshairMarker_FollowsTheVoxelAndUsesViewRelativeScale()
+    {
+        var marker = Mask3DScene.CreateCrosshairMarker();
+
+        Mask3DScene.ApplyCrosshairMarker(marker, 4, 6, 8, 100f, visible: true);
+
+        Assert.IsTrue(marker.Root.Enable);
+        Assert.AreEqual(new Vector3(4.5f, 6.5f, 8.5f), marker.Root.Position);
+
+        // The figure is view-relative, so zooming does not make it vanish or fill the viewport.
+        var layout = Mask3DScene.CrosshairMarkerLayoutFor(100f);
+        Assert.AreEqual(layout.SphereRadius, marker.Sphere.Scale.X, 1e-5f);
+        Assert.AreEqual(layout.StickRadius, marker.Y.Scale.X, 1e-5f);
+        Assert.AreEqual(layout.StickLength, marker.Y.Scale.Y, 1e-5f);
+
+        Mask3DScene.ApplyCrosshairMarker(marker, 0, 0, 0, 100f, visible: false);
+        Assert.IsFalse(marker.Root.Enable);
+        Assert.IsFalse(marker.Sphere.Enable, "disabling the root must disable the children too");
+        Assert.IsFalse(marker.X.Enable);
     }
 
     [TestMethod]

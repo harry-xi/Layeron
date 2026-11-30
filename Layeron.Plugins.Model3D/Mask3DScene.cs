@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Aura3D.Core.Geometries;
 using Aura3D.Core.Nodes;
 using Aura3D.Core.Resources;
 using Aura3D.Core.Scenes;
@@ -695,6 +696,122 @@ internal static class Mask3DScene
             Math.Clamp((int)MathF.Floor(world.X), 0, Math.Max(0, sizeX - 1)),
             Math.Clamp((int)MathF.Floor(world.Y), 0, Math.Max(0, sizeY - 1)),
             Math.Clamp((int)MathF.Floor(world.Z), 0, Math.Max(0, sizeZ - 1)));
+
+    /// <summary>
+    /// The cached scene content that marks the crosshair: one root plus the sphere and three axis
+    /// sticks. Built once per viewport and moved with <see cref="ApplyCrosshairMarker"/>, so a
+    /// crosshair drag updates four transforms instead of rebuilding geometry.
+    /// </summary>
+    internal sealed record CrosshairMarker(
+        Node Root,
+        AuraMesh Sphere,
+        AuraMesh X,
+        AuraMesh Y,
+        AuraMesh Z);
+
+    /// <summary>World-space dimensions of the crosshair figure for a given visible height.</summary>
+    internal readonly record struct CrosshairMarkerLayout(
+        float SphereRadius,
+        float StickLength,
+        float StickRadius);
+
+    /// <summary>The marker is sized relative to the visible world, so it stays readable at any zoom.</summary>
+    private const float CrosshairSphereScale = 0.006f;
+    private const float CrosshairStickLengthScale = 0.075f;
+    private const float CrosshairStickRadiusScale = 0.0022f;
+
+    private static readonly Rgb CrosshairSphereColor = Rgb.FromBytes(255, 246, 214);
+    private static readonly Rgb CrosshairXColor = Rgb.FromBytes(255, 82, 82);
+    private static readonly Rgb CrosshairYColor = Rgb.FromBytes(76, 217, 100);
+    private static readonly Rgb CrosshairZColor = Rgb.FromBytes(68, 170, 255);
+
+    /// <summary>
+    /// Builds the in-scene crosshair: a small bright sphere at the voxel centre with one thin stick
+    /// along each axis. The sticks use the slice views' axis colours, and the whole figure is a child
+    /// of one root node so moving or hiding it touches a single node.
+    /// <para>
+    /// Voxel <c>i</c> spans <c>[i, i+1)</c> (see <see cref="VoxelAt"/>), so the root is placed at
+    /// <c>i + 0.5</c>; the marker therefore sits in the middle of the cell instead of on the surface
+    /// face a mask mesh is built from.
+    /// </para>
+    /// </summary>
+    public static CrosshairMarker CreateCrosshairMarker()
+    {
+        var sphere = CreateCrosshairMesh(new SphereGeometry(1f, 16, 10), CrosshairSphereColor, unlit: false);
+        var x = CreateCrosshairMesh(new CylinderGeometry(1f, 1f, 1f, 8, 1, openEnded: true), CrosshairXColor, unlit: true);
+        var y = CreateCrosshairMesh(new CylinderGeometry(1f, 1f, 1f, 8, 1, openEnded: true), CrosshairYColor, unlit: true);
+        var z = CreateCrosshairMesh(new CylinderGeometry(1f, 1f, 1f, 8, 1, openEnded: true), CrosshairZColor, unlit: true);
+
+        // A cylinder is built along local +Y. Rotating -90° around Z points it along +X; a +90° pitch
+        // points it along +Z. The sticks are centred on the sphere, so each one reads as a full axis.
+        x.RotationDegrees = new Vector3(0f, 0f, -90f);
+        z.RotationDegrees = new Vector3(90f, 0f, 0f);
+
+        var root = new Node { Name = "Crosshair marker" };
+        root.AddChild(sphere, AttachToParentRule.KeepLocal);
+        root.AddChild(x, AttachToParentRule.KeepLocal);
+        root.AddChild(y, AttachToParentRule.KeepLocal);
+        root.AddChild(z, AttachToParentRule.KeepLocal);
+
+        return new CrosshairMarker(root, sphere, x, y, z);
+    }
+
+    /// <summary>Places and shows/hides the marker. The size follows the current orthographic view.</summary>
+    public static void ApplyCrosshairMarker(
+        CrosshairMarker marker,
+        int x,
+        int y,
+        int z,
+        float viewHeight,
+        bool visible)
+    {
+        marker.Root.Position = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
+        marker.Root.Enable = visible;
+        ApplyCrosshairMarkerScale(marker, viewHeight);
+    }
+
+    /// <summary>
+    /// Re-applies only the size, which is what an orbit/zoom needs. Keeping the size proportional to
+    /// the visible height makes the figure a constant screen-size cursor rather than a world-sized
+    /// object that disappears in a large volume or fills the tab in a small one.
+    /// </summary>
+    public static void ApplyCrosshairMarkerScale(CrosshairMarker marker, float viewHeight)
+    {
+        var layout = CrosshairMarkerLayoutFor(viewHeight);
+
+        marker.Sphere.Scale = new Vector3(layout.SphereRadius);
+
+        var stick = new Vector3(layout.StickRadius, layout.StickLength, layout.StickRadius);
+        marker.X.Scale = stick;
+        marker.Y.Scale = stick;
+        marker.Z.Scale = stick;
+    }
+
+    public static CrosshairMarkerLayout CrosshairMarkerLayoutFor(float viewHeight)
+    {
+        var height = MathF.Max(viewHeight, 1e-4f);
+
+        return new CrosshairMarkerLayout(
+            height * CrosshairSphereScale,
+            height * CrosshairStickLengthScale,
+            height * CrosshairStickRadiusScale);
+    }
+
+    private static AuraMesh CreateCrosshairMesh(AuraGeometry geometry, Rgb color, bool unlit)
+    {
+        var material = new AuraMaterial { DoubleSided = true };
+        material.SetChannel(new Channel { Name = "BaseColor", Texture = CreateColorTexture(color) });
+
+        if (unlit)
+            material.SetParameterValue(AuraMaterial.UnlitParameterName, 1f);
+
+        return new AuraMesh
+        {
+            Name = "Crosshair",
+            Geometry = geometry,
+            Material = material,
+        };
+    }
 
     /// <summary>Vertical extent of the orthographic box that frames a model of this radius.</summary>
     public static float ViewHeightForRadius(float radius)

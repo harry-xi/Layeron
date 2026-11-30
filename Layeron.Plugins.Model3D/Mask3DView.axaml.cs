@@ -1,8 +1,11 @@
 using System;
 using System.Numerics;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Layeron.Plugin.Abstractions;
 
@@ -22,14 +25,24 @@ namespace Layeron.Plugins.Model3D;
 /// windowing stack. Clicking a mask surface moves the shared crosshair to the voxel under the cursor,
 /// which is the link between the 3D view and the slice views.
 /// </para>
+/// <para>
+/// Two view controls float over the render: a toggle for the crosshair mark and a backdrop colour
+/// picker. The mark itself is a cached scene node owned by <see cref="Mask3DViewport"/>, so moving the
+/// crosshair in a slice view moves the 3D marker too.
+/// </para>
 /// </summary>
 public sealed partial class Mask3DView : UserControl, IDisposable
 {
     private readonly Mask3DModelManager? _models;
-    private readonly IPluginServices? _services;
+    private readonly IVolumeService? _volumes;
     private readonly Mask3DViewport? _viewport;
     private readonly Control? _emptyHint;
+    private readonly ToggleButton? _crosshairToggle;
+    private readonly Border? _backgroundSwatch;
+    private readonly TextBox? _hexColorBox;
+    private readonly TextBlock? _hexColorError;
 
+    private Color _backgroundColor = Color.FromRgb(28, 30, 34);
     private bool _disposed;
 
     /// <summary>
@@ -49,15 +62,33 @@ public sealed partial class Mask3DView : UserControl, IDisposable
     internal Mask3DView(Mask3DModelManager models, IPluginServices services)
     {
         _models = models;
-        _services = services;
+        _volumes = services.Volumes;
 
         InitializeComponent();
 
         _viewport = this.FindControl<Mask3DViewport>("Viewport");
         _emptyHint = this.FindControl<Control>("EmptyHint");
+        _crosshairToggle = this.FindControl<ToggleButton>("CrosshairToggle");
+        _backgroundSwatch = this.FindControl<Border>("BackgroundSwatch");
+        _hexColorBox = this.FindControl<TextBox>("HexColorBox");
+        _hexColorError = this.FindControl<TextBlock>("HexColorError");
 
         if (_viewport is { } viewport)
+        {
             viewport.SurfacePicked += OnSurfacePicked;
+            _backgroundColor = viewport.BackgroundColor;
+        }
+
+        if (_crosshairToggle is { } toggle)
+            toggle.Click += OnCrosshairToggleClick;
+
+        ApplyBackground(_backgroundColor);
+
+        if (_volumes is { } volumes)
+        {
+            volumes.CrosshairChanged += OnCrosshairChanged;
+            volumes.Replaced += OnVolumeReplaced;
+        }
 
         // The tab may be created before or after models exist (layout restore, or the panel already
         // generated something); the same sync covers both, and Loaded covers the scene being ready.
@@ -65,7 +96,11 @@ public sealed partial class Mask3DView : UserControl, IDisposable
         Loaded += OnLoaded;
     }
 
-    private void OnLoaded(object? sender, RoutedEventArgs e) => Sync();
+    private void OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        Sync();
+        SyncCrosshair();
+    }
 
     private void OnModelsChanged()
     {
@@ -90,21 +125,135 @@ public sealed partial class Mask3DView : UserControl, IDisposable
     }
 
     /// <summary>
-    /// A click on a mask surface is a request to inspect that voxel. The mask lives in volume
-    /// coordinates, so the picked world point maps to the containing voxel directly. Imported glTF
-    /// models keep their file's coordinates and are deliberately ignored - guessing would move the
-    /// crosshair to an unrelated slice.
+    /// A click on a model surface is a request to inspect that point. Every model in the scene shares
+    /// the volume's world frame, including imports, so the picked world point maps to the containing
+    /// voxel directly; <see cref="Mask3DScene.VoxelAt"/> clamps coordinates outside the volume.
     /// </summary>
     private void OnSurfacePicked(Mask3DModel model, Vector3 world)
     {
-        if (_disposed || model.Surface is null)
+        if (_disposed || !model.CanLocateVoxel)
             return;
 
-        if (_services?.Volumes is not { } volumes || volumes.Current is not { } volume)
+        if (_volumes is not { } volumes || volumes.Current is not { } volume)
             return;
 
         var (x, y, z) = Mask3DScene.VoxelAt(world, volume.X, volume.Y, volume.Z);
         volumes.SetCrosshair(x, y, z);
+    }
+
+    /// <summary>
+    /// Mirrors the shared crosshair into the scene marker. The volume service raises this from the
+    /// slice views and from this view's own picking, so both stay on the same voxel without extra
+    /// plumbing.
+    /// </summary>
+    private void OnCrosshairChanged()
+    {
+        if (_disposed)
+            return;
+
+        if (Dispatcher.UIThread.CheckAccess())
+            SyncCrosshair();
+        else
+            Dispatcher.UIThread.Post(SyncCrosshair);
+    }
+
+    /// <summary>A new volume replaces the old one's dimensions and usually resets the crosshair.</summary>
+    private void OnVolumeReplaced(long version) => OnCrosshairChanged();
+
+    private void SyncCrosshair()
+    {
+        if (_disposed || _viewport is not { } viewport)
+            return;
+
+        if (_volumes is not { } volumes || volumes.Current is null)
+        {
+            viewport.ClearCrosshair();
+            return;
+        }
+
+        viewport.SetCrosshair(volumes.CurrentX, volumes.CurrentY, volumes.CurrentZ);
+    }
+
+    private void OnCrosshairToggleClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton toggle)
+            _viewport?.SetCrosshairVisible(toggle.IsChecked == true);
+    }
+
+    private void OnBackgroundPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string text } && Color.TryParse(text, out var color))
+            ApplyBackground(color);
+    }
+
+    private void OnHexApplyClick(object? sender, RoutedEventArgs e) => ApplyHexColor();
+
+    private void OnHexColorTextChanged(object? sender, TextChangedEventArgs e) => ShowHexError(false);
+
+    private void OnHexColorKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+            return;
+
+        e.Handled = true;
+        ApplyHexColor();
+    }
+
+    /// <summary>
+    /// Reads the hex field and applies it. Input may omit the leading '#', and three-digit shorthand
+    /// is accepted along with the usual six digits; anything else keeps the previous colour.
+    /// </summary>
+    private void ApplyHexColor()
+    {
+        if (_hexColorBox is not { } box)
+            return;
+
+        var text = box.Text?.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            ShowHexError(true);
+            return;
+        }
+
+        if (text[0] != '#')
+            text = "#" + text;
+
+        if (!Color.TryParse(text, out var color))
+        {
+            ShowHexError(true);
+            return;
+        }
+
+        ShowHexError(false);
+        ApplyBackground(color);
+    }
+
+    private void ShowHexError(bool visible)
+    {
+        if (_hexColorError is { } error)
+            error.IsVisible = visible;
+    }
+
+    /// <summary>
+    /// Applies a backdrop colour to the viewport and keeps the chip and the hex field in step,
+    /// whether the change came from a preset or from typed input.
+    /// </summary>
+    private void ApplyBackground(Color color)
+    {
+        // The renderer treats the backdrop as an opaque clear colour; forcing alpha avoids showing a
+        // transparent sample (or black) through the render surface.
+        color = Color.FromArgb(255, color.R, color.G, color.B);
+
+        _backgroundColor = color;
+        _viewport?.SetBackgroundColor(color);
+
+        if (_backgroundSwatch is { } swatch)
+            swatch.Background = new SolidColorBrush(color);
+
+        if (_hexColorBox is { } box)
+            box.Text = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+
+        ShowHexError(false);
     }
 
     private void InitializeComponent()
@@ -125,6 +274,15 @@ public sealed partial class Mask3DView : UserControl, IDisposable
 
         if (_models is { } models)
             models.Changed -= OnModelsChanged;
+
+        if (_volumes is { } volumes)
+        {
+            volumes.CrosshairChanged -= OnCrosshairChanged;
+            volumes.Replaced -= OnVolumeReplaced;
+        }
+
+        if (_crosshairToggle is { } toggle)
+            toggle.Click -= OnCrosshairToggleClick;
 
         if (_viewport is { } viewport)
         {
