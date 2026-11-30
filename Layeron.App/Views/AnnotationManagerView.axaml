@@ -206,7 +206,9 @@
                                         </Button.Background>
                                         <Button.Flyout>
                                             <Flyout>
-                                                <ColorView Color="{Binding Color, Mode=TwoWay}"
+                                                <ColorView Classes="compact"
+                                                           Color="{Binding Color, Mode=TwoWay}"
+                                                           IsAccentColorsVisible="False"
                                                            IsAlphaVisible="True"
                                                            IsAlphaEnabled="True"/>
                                             </Flyout>

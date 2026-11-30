@@ -2,7 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ae="using:AvaloniaEdit"
         xmlns:aeedit="using:AvaloniaEdit.Editing"
-        xmlns:dock="using:Dock.Avalonia.Controls">
+        xmlns:dock="using:Dock.Avalonia.Controls"
+        xmlns:prim="using:Avalonia.Controls.Primitives">
 
     <!--
         只改属性、不换模板的控件，以及外部库的适配。
@@ -147,16 +148,93 @@
 
     <!-- ============================ ColorPicker ============================ -->
 
+    <!-- 下拉式 ColorPicker 的尺寸。 -->
     <Style Selector="ColorPicker">
         <Setter Property="Height" Value="{StaticResource LayeronControlHeight}" />
         <Setter Property="MinHeight" Value="{StaticResource LayeronControlHeight}" />
         <Setter Property="CornerRadius" Value="{StaticResource LayeronControlCornerRadius}" />
     </Style>
-    <Style Selector="ColorView">
+
+    <!-- 频谱四角保持与控件一致的轻微圆角。 -->
+    <Style Selector="prim|ColorSpectrum">
+        <Setter Property="CornerRadius" Value="4" />
+    </Style>
+
+    <!--
+        ColorView.compact：保留上游三页签（频谱 / 调色板 / 分量）和全部交互。
+        外框压到 272×250，页签换成 28px 高的圆角分段样式，预览条缩成 12px 纯色条，
+        内部 HEX、分段按钮和分量输入使用与 Layeron 一致的圆角。
+
+        上游模板把尺寸写成 Template 优先级；这里的选择器带 .compact，
+        因此以 StyleTrigger 优先级覆盖，不需要复制整份 ColorView 模板。
+    -->
+    <Style Selector="ColorView.compact">
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="VerticalAlignment" Value="Top" />
+        <Setter Property="CornerRadius" Value="{StaticResource LayeronControlCornerRadius}" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ TabControl#PART_TabControl">
+        <Setter Property="Width" Value="272" />
+        <Setter Property="Height" Value="250" />
+    </Style>
+
+    <!-- 页签条：28px 高、6px 圆角的分段控件；移除底部指示线，选中态用圆角底色。 -->
+    <Style Selector="ColorView.compact /template/ Border#TabBackgroundBorder">
+        <Setter Property="Height" Value="28" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ Border#ContentBackgroundBorder">
+        <Setter Property="Margin" Value="0,28,0,0" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ TabItem">
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="Margin" Value="1,0" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ TabItem /template/ Border#PART_LayoutRoot">
         <Setter Property="CornerRadius" Value="6" />
     </Style>
-    <Style Selector="ColorSpectrum">
+    <Style Selector="ColorView.compact /template/ TabItem /template/ Border#PART_SelectedPipe">
+        <Setter Property="Height" Value="0" />
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+
+    <!-- 预览条：去掉左右色阶，只保留一条 12px 高的当前颜色/透明度。 -->
+    <Style Selector="ColorView.compact /template/ prim|ColorPreviewer">
+        <Setter Property="Height" Value="12" />
+        <Setter Property="Margin" Value="12,6,12,6" />
+    </Style>
+
+    <!-- 分量输入跟随 28px 控件高度；左侧标签圆左角，右侧输入框圆右角。 -->
+    <Style Selector="ColorView.compact /template/ NumericUpDown">
+        <Setter Property="Height" Value="28" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="0,4,4,0" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ TextBox#PART_HexTextBox">
+        <Setter Property="CornerRadius" Value="0,4,4,0" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ Border">
+        <Setter Property="CornerRadius" Value="4,0,0,4" />
+    </Style>
+    <!-- 上面覆盖了模板里的外层 Border；这两个背景框保持自己的圆角。 -->
+    <Style Selector="ColorView.compact /template/ Border#TabBackgroundBorder">
+        <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ Border#ContentBackgroundBorder">
+        <Setter Property="CornerRadius" Value="0,0,4,4" />
+    </Style>
+
+    <!-- RGB/HSV 分段按钮：外侧两角圆角，内侧保持拼接。 -->
+    <Style Selector="ColorView.compact /template/ RadioButton#RgbRadioButton">
+        <Setter Property="CornerRadius" Value="4,0,0,4" />
+    </Style>
+    <Style Selector="ColorView.compact /template/ RadioButton#HsvRadioButton">
+        <Setter Property="CornerRadius" Value="0,4,4,0" />
+    </Style>
+
+    <!-- 调色板页整体裁成圆角。 -->
+    <Style Selector="ColorView.compact /template/ ListBox">
         <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="ClipToBounds" Value="True" />
     </Style>
 
     <!-- ============================ Dock 文档区 与 拖放 ============================ -->

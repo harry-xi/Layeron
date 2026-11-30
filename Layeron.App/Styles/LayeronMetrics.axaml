@@ -26,6 +26,15 @@
     <sys:Double x:Key="IconElementThemeWidth">20</sys:Double>
     <sys:Double x:Key="TextControlPlaceholderOpacity">0.5</sys:Double>
 
+    <!--
+        ColorView 紧凑尺寸：压缩页签条和分量输入宽度，三页签与全部交互保留。
+        这些键来自 Avalonia.Controls.ColorPicker 的 Simple 主题，放在 Application.Resources
+        里覆盖它；模板仍使用上游版本。
+    -->
+    <sys:Double x:Key="ColorViewTabStripHeight">28</sys:Double>
+    <sys:Double x:Key="ColorViewComponentLabelWidth">24</sys:Double>
+    <sys:Double x:Key="ColorViewComponentTextInputWidth">64</sys:Double>
+
     <!-- Layeron 尺寸标记 -->
     <sys:Double x:Key="LayeronControlHeight">28</sys:Double>
     <sys:Double x:Key="LayeronSmallControlHeight">24</sys:Double>

@@ -145,7 +145,7 @@
 | **AvaloniaEdit** `TextArea` | 部件微调 | 光标色、选区色、选区前景、2px 选区圆角 |
 | **AvaloniaEdit** 搜索/补全 | 仅调色板 | `TextAreaSelectionBrush`、`SearchPanel*`、`CompletionToolTip*` 等键来自 `Theme*`/`Highlight*`，随调色板变化 |
 | **ColorPicker** `ColorPicker` | 部件微调 | 高度 28、4px 圆角 |
-| **ColorPicker** `ColorView` / `ColorSpectrum` | 部件微调 | 6px / 4px 圆角；内部 TabItem、ListBox、ComboBox 复用核心主题 |
+| **ColorPicker** `ColorView` | 部件微调（紧凑样式） | `ColorView.compact`：外框 272×250、整体约 272×274、频谱约 184×190；保留三页签；页签 28px 高、6px 圆角、无底部指示线；预览条 12px 纯色；HEX 与分量输入只圆外角 |
 | **Dock.Avalonia** 表面/边框 | 资源 token | `DockSurface*`、`DockBorder*`、`DockSeparator*`、`DockSplitter*` |
 | **Dock.Avalonia** 标签页 | 资源 token + 局部样式 | 标签条 `LayeronDockTabStripColor`、活动页 `LayeronDockTabActiveColor`、悬停 `LayeronDockTabHoverColor`；活动文档页只换背景/前景，不改变边框和字重，避免选中时标签重排；关闭标签间分隔线；文档与工具标签均为 6px 圆角，文档标签只圆上沿、工具标签只圆下沿，与各自贴合的内容区连通；工具标签选中时左/右/下各 1px，顶部不画线；上边缘由 `PART_BorderLeftFill` / `RightFill` 提供并在选中标签处让开，底边只在选中标签下 |
 | **Dock.Avalonia** 工具窗标题栏 | 局部样式 | `ToolChromeControl.BorderBrush` 统一为 `LayeronDockDocumentBorderBrush`，标题栏边框与标题/内容分隔线同宽同色 |
@@ -183,8 +183,9 @@ Dock 的颜色全部写成 `SolidColorBrush + DynamicResource 颜色键`，而�
 
 - **Expander**：`AgentChatView` 依赖 Simple 模板里的 `/template/ Path` 与
   `/template/ Border` 做局部着色，替换模板会破坏这些现有样式。
-- **ColorPicker 内部**：色板、色轮、色条保留上游模板，只调整外框圆角；
-  它们的大量交互几何不适合在本主题里重写。
+- **ColorView**：保留上游完整模板和频谱/调色板/分量三页签，只通过 `ColorView.compact`
+  的 StyleTrigger 覆盖固定尺寸；页签改为 28px 高、6px 圆角的选中底色，去掉底部指示线，
+  预览条压成 12px 纯色条。HEX、RGB/HSV 和分量输入的相邻边保持拼接，只圆外角。
 - **Dock**：停靠逻辑和拖放目标由上游模板负责，本主题只改视觉 token。
 
 ---

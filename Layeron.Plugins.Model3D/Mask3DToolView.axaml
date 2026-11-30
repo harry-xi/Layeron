@@ -166,8 +166,10 @@
                         ToolTip.Tip="模型颜色；点击修改，为空表示仍使用导入模型自带的材质">
                   <Button.Flyout>
                     <Flyout>
-                      <ColorView Loaded="OnRowColorLoaded"
+                      <ColorView Classes="compact"
+                                 Loaded="OnRowColorLoaded"
                                  ColorChanged="OnRowColorChanged"
+                                 IsAccentColorsVisible="False"
                                  IsAlphaVisible="False"
                                  IsAlphaEnabled="False" />
                     </Flyout>
