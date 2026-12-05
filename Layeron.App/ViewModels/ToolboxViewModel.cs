@@ -136,7 +136,7 @@ public sealed class ToolboxViewModel : Tool, IDockableIdentity, IDisposable
         _service = session?.ToolService;
         if (_service != null)
         {
-            _service.ActiveToolChanged += OnServiceStateChanged;
+            _service.ActiveToolChanged += OnActiveToolChanged;
             _service.StateChanged += OnServiceStateChanged;
             _service.HistoryChanged += OnServiceStateChanged;
         }
@@ -151,14 +151,14 @@ public sealed class ToolboxViewModel : Tool, IDockableIdentity, IDisposable
         this.RaisePropertyChanged(nameof(IsEraseMode));
         this.RaisePropertyChanged(nameof(AutoConnectEnabled));
         this.RaisePropertyChanged(nameof(AutoConnectMaxGap));
-        SyncFromService();
+        SyncFromService(rebuildOptions: true);
     }
 
     private void DetachService()
     {
         if (_service != null)
         {
-            _service.ActiveToolChanged -= OnServiceStateChanged;
+            _service.ActiveToolChanged -= OnActiveToolChanged;
             _service.StateChanged -= OnServiceStateChanged;
             _service.HistoryChanged -= OnServiceStateChanged;
             _service = null;
@@ -180,16 +180,24 @@ public sealed class ToolboxViewModel : Tool, IDockableIdentity, IDisposable
         }
     }
 
-    private void OnServiceStateChanged() => SyncFromService();
+    private void OnServiceStateChanged() => SyncFromService(rebuildOptions: false);
 
-    private void SyncFromService()
+    private void OnActiveToolChanged() => SyncFromService(rebuildOptions: true);
+
+    /// <summary>
+    /// Mirrors the session state into the panel. Rebuilding the option editors recreates their
+    /// controls, so it must only happen when the active tool changes - rebuilding on every option
+    /// write would destroy the NumericUpDown the user is typing into (and with it, the focus).
+    /// </summary>
+    private void SyncFromService(bool rebuildOptions)
     {
         var activeId = _service?.ActiveToolId;
         foreach (var group in ToolGroups)
             foreach (var tool in group.Tools)
                 tool.IsSelected = tool.Id == activeId;
 
-        RebuildOptions();
+        if (rebuildOptions)
+            RebuildOptions();
         this.RaisePropertyChanged(nameof(CanUndo));
         this.RaisePropertyChanged(nameof(CanRedo));
         this.RaisePropertyChanged(nameof(StatusText));
