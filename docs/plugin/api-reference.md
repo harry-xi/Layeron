@@ -573,6 +573,7 @@ public sealed class SliceToolDescriptor
     public string? Group { get; init; }                  // 分组键；null = 默认组
     public int Order { get; init; }                      // 组内排序
     public SliceCursor Cursor { get; init; } = SliceCursor.Crosshair;
+    public string? CursorRadiusOption { get; init; }      // 仅 Disc：给出环形半径的 Number 选项
     public IReadOnlyList<SliceToolOption>? Options { get; init; }
 }
 
@@ -594,7 +595,7 @@ public enum SliceToolOptionKind { Number, Toggle, Choice }
 ```
 
 - 描述符是工具的**身份**：宿主用它查找贡献、缓存会话实例、绑定选项值，所以 `Id` 在工具生命周期内不得变化。内置 id 形如 `layeron.tools.brush`；插件用插件 id 作前缀（如 `acme.sprayer`）。
-- `Group` / `Order` 只影响工具箱排布：同一组排在一起，组内按 `Order` 升序；`null` 组落在默认组。`Cursor` 是工具活动期间宿主显示的光标。
+- `Group` / `Order` 只影响工具箱排布：同一组排在一起，组内按 `Order` 升序；`null` 组落在默认组。`Cursor` 是工具活动期间宿主显示的光标；`Disc` 隐藏平台光标并画一个空心圆环（半径取自 `CursorRadiusOption` 指向的 Number 选项，随缩放变化，用来预览笔刷 / 橡皮的落点大小），其余值映射平台光标。
 - 选项是**声明式**的：宿主按 `Kind` 生成数字 / 开关 / 下拉编辑器，工具不写任何 UI 代码。`Number` 用 `Min` / `Max` / `Step` / `NumberDefault`，`Toggle` 用 `ToggleDefault`，`Choice` 用 `Choices` / `ChoiceDefault`；工具经 `ISliceToolContext.GetNumber` / `GetToggle` / `GetChoice` 读取当前值，用户尚未改动时返回描述符里的默认值。
 
 ### SlicePointerEvent / SlicePoint 与相关枚举
@@ -606,7 +607,7 @@ public enum SliceToolKey { Enter, Escape }
 [Flags]
 public enum SliceKeyModifiers { None = 0, Shift = 1, Control = 2, Alt = 4 }
 
-public enum SliceCursor { Arrow, Crosshair }
+public enum SliceCursor { Arrow, Crosshair, Disc }
 public enum MaskWriteMode { Set, Clear }
 
 public readonly record struct SlicePoint(double U, double V);

@@ -40,6 +40,17 @@ public partial class CustomImageViewer : UserControl
     public static readonly StyledProperty<bool> IsToolActiveProperty =
         AvaloniaProperty.Register<CustomImageViewer, bool>(nameof(IsToolActive));
 
+    /// <summary>
+    /// True while the active tool wants a circle instead of a platform crosshair (brush, eraser):
+    /// the platform cursor is hidden and the viewer draws a ring of <see cref="DiscCursorRadius"/>.
+    /// </summary>
+    public static readonly StyledProperty<bool> IsDiscCursorProperty =
+        AvaloniaProperty.Register<CustomImageViewer, bool>(nameof(IsDiscCursor));
+
+    /// <summary>Radius of the disc cursor in image pixels; scaled by the current zoom when drawn.</summary>
+    public static readonly StyledProperty<double> DiscCursorRadiusProperty =
+        AvaloniaProperty.Register<CustomImageViewer, double>(nameof(DiscCursorRadius), 4.0);
+
     public static readonly StyledProperty<IBrush?> BackgroundBrushProperty =
         AvaloniaProperty.Register<CustomImageViewer, IBrush?>(nameof(BackgroundBrush));
 
@@ -47,6 +58,8 @@ public partial class CustomImageViewer : UserControl
     private bool _isToolDragging;
     private bool _spaceHeld;
     private Point _lastDragPoint;
+    private Point? _pointerPosition;
+    private bool _pointerInside;
     private Point _pan = new(0, 0);
     private double _scale = 1.0;
     private bool _isFitted = true;
@@ -72,6 +85,7 @@ public partial class CustomImageViewer : UserControl
         // Leaving the control only ends a pan; a captured tool gesture keeps running
         // until the button actually comes up (see OnPointerExited).
         PointerExited += OnPointerExited;
+        PointerEntered += OnPointerEntered;
         this.GetObservable(BoundsProperty).Subscribe(OnBoundsChanged);
     }
 
@@ -116,6 +130,20 @@ public partial class CustomImageViewer : UserControl
     {
         get => GetValue(IsToolActiveProperty);
         set => SetValue(IsToolActiveProperty, value);
+    }
+
+    /// <summary>True while the active tool wants a circle instead of the platform crosshair.</summary>
+    public bool IsDiscCursor
+    {
+        get => GetValue(IsDiscCursorProperty);
+        set => SetValue(IsDiscCursorProperty, value);
+    }
+
+    /// <summary>Radius of the disc cursor in image pixels.</summary>
+    public double DiscCursorRadius
+    {
+        get => GetValue(DiscCursorRadiusProperty);
+        set => SetValue(DiscCursorRadiusProperty, value);
     }
 
     public IBrush? BackgroundBrush
@@ -198,6 +226,7 @@ public partial class CustomImageViewer : UserControl
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         Focus();
+        TrackDiscCursor(e.GetPosition(this));
 
         var current = e.GetCurrentPoint(this).Properties;
 
@@ -287,6 +316,8 @@ public partial class CustomImageViewer : UserControl
 
     private void OnPointerMoved(object? sender, PointerEventArgs e)
     {
+        TrackDiscCursor(e.GetPosition(this));
+
         var leftPressed = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
 
         if (_isToolDragging && leftPressed)
@@ -327,6 +358,25 @@ public partial class CustomImageViewer : UserControl
     {
         // Only pan ends here: a captured tool gesture keeps its pointer events.
         _isDragging = false;
+        _pointerInside = false;
+        if (IsDiscCursor)
+            InvalidateVisual();
+    }
+
+    private void OnPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _pointerInside = true;
+        TrackDiscCursor(e.GetPosition(this));
+    }
+
+    /// <summary>Remembers the pointer position so the disc cursor ring can be drawn at it.</summary>
+    private void TrackDiscCursor(Point position)
+    {
+        _pointerPosition = position;
+        _pointerInside = true;
+
+        if (IsDiscCursor)
+            InvalidateVisual();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -401,9 +451,21 @@ public partial class CustomImageViewer : UserControl
     private void RestoreCursor()
     {
         // The mode properties decide the resting cursor; only a plain drag falls back to the arrow.
-        Cursor = IsAnnotationMode || IsToolActive
-            ? new Cursor(StandardCursorType.Cross)
-            : new Cursor(StandardCursorType.Arrow);
+        if (IsAnnotationMode)
+        {
+            Cursor = new Cursor(StandardCursorType.Cross);
+        }
+        else if (IsDiscCursor)
+        {
+            // The viewer draws the ring itself; hiding the platform cursor avoids a double marker.
+            Cursor = new Cursor(StandardCursorType.None);
+        }
+        else
+        {
+            Cursor = IsToolActive
+                ? new Cursor(StandardCursorType.Cross)
+                : new Cursor(StandardCursorType.Arrow);
+        }
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -426,12 +488,18 @@ public partial class CustomImageViewer : UserControl
         {
             InvalidateVisual();
         }
-        else if (change.Property == IsAnnotationModeProperty || change.Property == IsToolActiveProperty)
+        else if (change.Property == DiscCursorRadiusProperty)
+        {
+            if (IsDiscCursor)
+                InvalidateVisual();
+        }
+        else if (change.Property == IsAnnotationModeProperty || change.Property == IsToolActiveProperty
+                 || change.Property == IsDiscCursorProperty)
         {
             // A mode property turned on claims the cursor even outside a gesture; turning
             // both off restores the browse cursor after a drag released mid-switch.
-            var active = GetValue(IsAnnotationModeProperty) || GetValue(IsToolActiveProperty);
-            Cursor = active ? new Cursor(StandardCursorType.Cross) : new Cursor(StandardCursorType.Arrow);
+            RestoreCursor();
+            InvalidateVisual();
         }
     }
 
@@ -483,5 +551,25 @@ public partial class CustomImageViewer : UserControl
         {
             overlay.Render(context, imageBounds, new Rect(Bounds.Size));
         }
+
+        RenderDiscCursor(context);
+    }
+
+    /// <summary>
+    /// Draws the brush/eraser ring at the pointer. The radius is in image pixels, so it scales with
+    /// the zoom exactly like the stamp it previews; a white ring with a dark outer outline stays
+    /// readable on both bright and dark slices. Annotation mode and panning own the pointer, so the
+    /// ring steps aside for them (brush/eraser paint drags keep showing it).
+    /// </summary>
+    private void RenderDiscCursor(DrawingContext context)
+    {
+        if (!IsDiscCursor || IsAnnotationMode || _isDragging || !_pointerInside || _pointerPosition is not { } position)
+            return;
+
+        var radius = Math.Max(0.5, DiscCursorRadius) * _scale;
+        var outline = new Pen(new SolidColorBrush(Color.FromArgb(200, 0, 0, 0)), 1.0);
+        var ring = new Pen(Brushes.White, 1.0);
+        context.DrawEllipse(null, outline, position, radius + 0.5, radius + 0.5);
+        context.DrawEllipse(null, ring, position, radius, radius);
     }
 }

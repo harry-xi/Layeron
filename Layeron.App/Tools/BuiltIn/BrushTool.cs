@@ -12,7 +12,8 @@ internal sealed class BrushTool : DiscStampTool
         Description = "按住拖动涂画；深度可跨层；Esc 丢弃当前描边",
         Group = "retouch",
         Order = 10,
-        Cursor = SliceCursor.Crosshair,
+        Cursor = SliceCursor.Disc,
+        CursorRadiusOption = "radius",
         Options =
         [
             new SliceToolOption { Id = "radius", Label = "半径", Kind = SliceToolOptionKind.Number, Min = 1, Max = 64, Step = 1, NumberDefault = 3 },

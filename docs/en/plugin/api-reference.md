@@ -498,6 +498,7 @@ public sealed class SliceToolDescriptor
     public string? Group { get; init; }             // toolbox group key; null = default group
     public int Order { get; init; }                 // sort order inside the group
     public SliceCursor Cursor { get; init; } = SliceCursor.Crosshair;
+    public string? CursorRadiusOption { get; init; } // Disc only: Number option holding the ring radius
     public IReadOnlyList<SliceToolOption>? Options { get; init; }
 }
 ```
@@ -527,7 +528,7 @@ public enum SliceToolOptionKind { Number, Toggle, Choice }
 
 `Id` is unique within the tool and is what the tool passes to `context.GetNumber` / `GetToggle` / `GetChoice`. The toolbox renders `Number` as a numeric field, `Toggle` as a checkbox and `Choice` as a combo box. Values live for the session, so they survive switching tools.
 
-`SliceCursor` is `Arrow` or `Crosshair`; the host maps it to a platform cursor while the tool is active, and `Crosshair` is the default because most tools are region tools.
+`SliceCursor` is `Arrow`, `Crosshair` or `Disc`; the host maps it to a platform cursor while the tool is active, and `Crosshair` is the default because most tools are region tools. `Disc` suits tools that stamp a shape of a known size (the brush and eraser): the host hides the platform cursor and draws a hollow ring whose radius follows the descriptor's `CursorRadiusOption` (a `Number` option, 4 px when null), scaling with the viewer's zoom so it previews the stamp footprint.
 
 ### Pointer and key events
 

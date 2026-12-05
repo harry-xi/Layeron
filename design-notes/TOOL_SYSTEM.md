@@ -82,7 +82,7 @@ public readonly record struct SlicePointerEvent(
     SliceKeyModifiers Modifiers,
     int ClickCount);
 
-public enum SliceCursor { Arrow, Crosshair, None }        // 宿主映射平台光标
+public enum SliceCursor { Arrow, Crosshair, Disc }        // 宿主映射平台光标；Disc 自绘圆环
 public enum MaskWriteMode { Set, Clear }                  // 添加 / 擦除
 public enum SliceToolOptionKind { Number, Toggle, Choice }
 
@@ -106,6 +106,7 @@ public sealed class SliceToolDescriptor {
     public string? Group { get; init; }                    // 工具箱分组键，null = 默认组
     public int Order { get; init; }                       // 组内排序
     public SliceCursor Cursor { get; init; } = SliceCursor.Crosshair;
+    public string? CursorRadiusOption { get; init; }       // 仅 Disc：环形半径的 Number 选项 id
     public IReadOnlyList<SliceToolOption>? Options { get; init; }
 }
 
@@ -434,6 +435,6 @@ P1–P3 顺序执行（P2/P3 依赖 P1 的契约冻结）；每阶段结束跑�
 
 **P5 文档（2026-11-20）**：docs/plugin 与 docs/en/plugin 两语言树同步更新 extension-points / api-reference / index——`layeron.tools.slice` 扩展点、`SliceToolContribution`、`AddSliceTool` 注册糖、契约类型参考（ISliceTool / 描述符 / 选项 / 指针事件 / 上下文 / MaskEditScope）、插件工具与内置工具同等待遇（工具箱分组 / 选项面板 / 撤销通道不可绕过）；api-reference 的 Big3DBitMap 段旧 `SetXYSlice(int x, int z, ...)` 签名同步为修复后的三对读写 API；本文状态行改"已实现"。
 
-**设计稿 §3 与实现契约的差异**（文档轮核对，以 `Plugin.Abstractions\SliceTools.cs` 为准）：`SliceToolContribution` 只有 `Descriptor` + `Factory`（无独立 `Id` 成员，工具 id 即 `Descriptor.Id`）；`SlicePointerPhase` 在 `Press/Move/Release/Hover` 之外新增 `SecondaryPress`（右键按下；仅在工具的 `ISliceTool.WantsSecondaryPress` 为 true 时送达，默认 false 保持右键移动十字线，无独立 `Click/DoubleClick`——双击是 `Press` 的 `ClickCount >= 2`）；`SliceCursor` 无 `None`（仅 `Arrow/Crosshair`）；`SliceToolDescriptor.Description`、`ISliceToolContext.GetPlaneCount` 为实现新增；`AddSliceTool` 的查重只扫贡献表（无法跨层引用内置清单），内置 `layeron.tools.*` 前缀按**保留前缀**文档化——插件撞内置 id 会被接受但被目录遮蔽；`MaskEditHistory` 字节预算实现为 512 MB（设计稿记 1 GB），宿主内部细节不进插件文档。
+**设计稿 §3 与实现契约的差异**（文档轮核对，以 `Plugin.Abstractions\SliceTools.cs` 为准）：`SliceToolContribution` 只有 `Descriptor` + `Factory`（无独立 `Id` 成员，工具 id 即 `Descriptor.Id`）；`SlicePointerPhase` 在 `Press/Move/Release/Hover` 之外新增 `SecondaryPress`（右键按下；仅在工具的 `ISliceTool.WantsSecondaryPress` 为 true 时送达，默认 false 保持右键移动十字线，无独立 `Click/DoubleClick`——双击是 `Press` 的 `ClickCount >= 2`）；`SliceCursor` 无 `None`（仅 `Arrow/Crosshair/Disc`；`Disc` 是 P6 新增的圆环光标，宿主隐藏平台光标并自绘）；`SliceToolDescriptor.Description`、`ISliceToolContext.GetPlaneCount` 为实现新增；`AddSliceTool` 的查重只扫贡献表（无法跨层引用内置清单），内置 `layeron.tools.*` 前缀按**保留前缀**文档化——插件撞内置 id 会被接受但被目录遮蔽；`MaskEditHistory` 字节预算实现为 512 MB（设计稿记 1 GB），宿主内部细节不进插件文档。
 
 **至此设计 §11 全部阶段（P1–P5）完成。**

@@ -15,6 +15,8 @@
                                  ToolCommand="{Binding ToolPointerCommand}"
                                  ToolKeyCommand="{Binding ToolKeyCommand}"
                                  IsToolActive="{Binding IsToolActive}"
+                                 IsDiscCursor="{Binding IsDiscCursor}"
+                                 DiscCursorRadius="{Binding DiscCursorRadius}"
                                  AnnotationCommand="{Binding AnnotationClickCommand}"
                                  IsAnnotationMode="{Binding IsAnnotationMode}"
                                  BackgroundBrush="#FF1E1E1E" />

@@ -60,7 +60,14 @@ public enum SliceCursor
     Arrow,
 
     /// <summary>A crosshair cursor; the default for region tools.</summary>
-    Crosshair
+    Crosshair,
+
+    /// <summary>
+    /// A hollow circle matching the tool's stamp size, e.g. the brush and eraser. The host hides the
+    /// platform cursor and draws the ring itself so it tracks zoom; the radius comes from the
+    /// descriptor's <see cref="SliceToolDescriptor.CursorRadiusOption"/>.
+    /// </summary>
+    Disc
 }
 
 /// <summary>How a region write affects the target mask layer.</summary>
@@ -160,6 +167,12 @@ public sealed class SliceToolDescriptor
 
     /// <summary>Cursor to show while the tool is active.</summary>
     public SliceCursor Cursor { get; init; } = SliceCursor.Crosshair;
+
+    /// <summary>
+    /// Id of the Number option that gives the cursor radius in image pixels, used only by
+    /// <see cref="SliceCursor.Disc"/>. The host falls back to a small default when null.
+    /// </summary>
+    public string? CursorRadiusOption { get; init; }
 
     /// <summary>Options the host renders for this tool.</summary>
     public IReadOnlyList<SliceToolOption>? Options { get; init; }

@@ -62,6 +62,9 @@ public sealed class SliceToolService : IDisposable
 
     public string? ActiveToolId => _active?.Descriptor.Id;
 
+    /// <summary>Descriptor of the active tool; null in browse mode. Drives the viewer's cursor.</summary>
+    public SliceToolDescriptor? ActiveDescriptor => _active?.Descriptor;
+
     public SliceOverlay? Overlay => _overlay;
 
     /// <summary>True while a tool is active and slice views must route left-button gestures to it.</summary>

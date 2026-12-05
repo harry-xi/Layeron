@@ -49,6 +49,7 @@ public class SliceViewerViewModel : Document
     private AnnotationManagerViewModel? _annotationManager;
     private SliceToolService? _toolService;
     private ToolOverlay? _toolOverlay;
+    private double _discCursorRadius = 4.0;
     private MaskOverlay? _previewOverlay;
     private WriteableBitmap? _previewImage;
     private PreviewOverlay? _renderedOverlay;
@@ -215,6 +216,7 @@ public class SliceViewerViewModel : Document
             {
                 _toolService.ActiveToolChanged -= OnToolStateChanged;
                 _toolService.OverlayChanged -= OnToolOverlayChanged;
+                _toolService.StateChanged -= OnToolStateChanged;
             }
 
             _toolService = value;
@@ -223,6 +225,7 @@ public class SliceViewerViewModel : Document
             {
                 value.ActiveToolChanged += OnToolStateChanged;
                 value.OverlayChanged += OnToolOverlayChanged;
+                value.StateChanged += OnToolStateChanged;
             }
 
             OnToolStateChanged();
@@ -233,7 +236,37 @@ public class SliceViewerViewModel : Document
     /// <summary>True while a slice tool is active: the viewer routes left-button gestures to it.</summary>
     public bool IsToolActive => _toolService is { HasActiveTool: true };
 
-    private void OnToolStateChanged() => this.RaisePropertyChanged(nameof(IsToolActive));
+    /// <summary>
+    /// True while the active tool asks for a disc cursor (the brush and eraser): the viewer hides
+    /// the platform crosshair and draws a ring matching the stamp size instead.
+    /// </summary>
+    public bool IsDiscCursor => _toolService?.ActiveDescriptor is { Cursor: SliceCursor.Disc };
+
+    /// <summary>Radius in image pixels of the active tool's disc cursor.</summary>
+    public double DiscCursorRadius => _discCursorRadius;
+
+    private void OnToolStateChanged()
+    {
+        this.RaisePropertyChanged(nameof(IsToolActive));
+        UpdateDiscCursor();
+    }
+
+    /// <summary>Recomputes the ring radius from the active tool's radius option, if it has one.</summary>
+    private void UpdateDiscCursor()
+    {
+        var descriptor = _toolService?.ActiveDescriptor;
+        var radius = descriptor is { Cursor: SliceCursor.Disc, CursorRadiusOption: { } optionId }
+            ? _toolService!.GetNumber(descriptor.Id, optionId)
+            : 0;
+        // The fallback keeps a visible ring for a tool that declares the disc without a radius option.
+        var radiusPixels = radius > 0 ? radius : 4.0;
+
+        this.RaisePropertyChanged(nameof(IsDiscCursor));
+        if (Math.Abs(_discCursorRadius - radiusPixels) < 1e-6)
+            return;
+        _discCursorRadius = radiusPixels;
+        this.RaisePropertyChanged(nameof(DiscCursorRadius));
+    }
 
     private void SubscribeMaskManager(MaskManagerViewModel? manager)
     {
