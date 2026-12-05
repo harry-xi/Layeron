@@ -112,6 +112,8 @@ public sealed class MaskRegionGrowToolTests
 
         public double[,] ReadSlice(SlicePlane plane, int index) => new double[size, size];
 
+        public double GetIntensityMax() => 255;
+
         public MaskEditScope BeginEdit(string description) => new TestScope(this);
 
         public void SetOverlay(SliceOverlay? overlay) => Overlay = overlay;

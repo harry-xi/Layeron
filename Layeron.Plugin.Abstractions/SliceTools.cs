@@ -267,6 +267,13 @@ public interface ISliceToolContext
     /// <summary>Reads one grayscale slice as a [V, U] double buffer in raw values, without any display lookup.</summary>
     double[,] ReadSlice(SlicePlane plane, int index);
 
+    /// <summary>
+    /// Full-scale maximum of the loaded volume's element type in raw units (255 for 8-bit,
+    /// 65535 for 16-bit; 0 when no volume is loaded). Lets a tool express an intensity threshold
+    /// as a fraction of the data range so it behaves the same on either bit depth.
+    /// </summary>
+    double GetIntensityMax();
+
     /// <summary>True when edits can be made: a volume is loaded and an active mask layer exists.</summary>
     bool CanEdit { get; }
 

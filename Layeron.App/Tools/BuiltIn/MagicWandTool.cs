@@ -25,7 +25,9 @@ internal sealed class MagicWandTool : ISliceTool
         Order = 50,
         Options =
         [
-            new SliceToolOption { Id = "tolerance", Label = "容差", Kind = SliceToolOptionKind.Number, Min = 0, Max = 255, Step = 1, NumberDefault = 12 },
+            // Percent of the volume's full intensity range, so the same number behaves the same on
+            // 8-bit and 16-bit data (raw tolerance = percent / 100 * GetIntensityMax()).
+            new SliceToolOption { Id = "tolerance", Label = "容差 (%)", Kind = SliceToolOptionKind.Number, Min = 0, Max = 100, Step = 1, NumberDefault = 5 },
             new SliceToolOption { Id = "connectivity", Label = "连通", Kind = SliceToolOptionKind.Choice, Choices = ["6 连通", "26 连通"], ChoiceDefault = 1 },
             new SliceToolOption { Id = "window", Label = "深度窗口", Kind = SliceToolOptionKind.Number, Min = 1, Max = 1024, Step = 1, NumberDefault = 16 },
             new SliceToolOption { Id = "whole", Label = "全卷", Kind = SliceToolOptionKind.Toggle, ToggleDefault = false }
@@ -99,7 +101,7 @@ internal sealed class MagicWandTool : ISliceTool
         if ((uint)seedU >= (uint)planeU || (uint)seedV >= (uint)planeV)
             return;
 
-        var tolerance = context.GetNumber("tolerance");
+        var tolerance = ToRawTolerance(context.GetNumber("tolerance"), context.GetIntensityMax());
         var conn26 = context.GetChoice("connectivity") == 1;
         var window = context.GetToggle("whole") ? -1 : (int)context.GetNumber("window");
 
@@ -192,6 +194,13 @@ internal sealed class MagicWandTool : ISliceTool
         // guarded by the generation so a cancel of a finished grow cannot disturb a newer one.
         _cts?.Cancel();
     }
+
+    /// <summary>
+    /// The option is a percentage of the element type's full range; the grow compares raw values.
+    /// An unloaded volume reports 0, in which case no grow starts anyway.
+    /// </summary>
+    internal static double ToRawTolerance(double percent, double intensityMax) =>
+        percent / 100.0 * intensityMax;
 
     /// <summary>
     /// Supersedes any in-flight grow: the generation bump turns its FinishGrow into a no-op, the

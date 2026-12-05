@@ -74,6 +74,13 @@ internal sealed class SliceToolContext : ISliceToolContext
         };
     }
 
+    public double GetIntensityMax() => _shared.Array switch
+    {
+        null => 0,
+        ReadonlyBig3DArray<ushort> => ushort.MaxValue,
+        _ => byte.MaxValue
+    };
+
     public MaskEditScope BeginEdit(string description)
     {
         if (!CanEdit)

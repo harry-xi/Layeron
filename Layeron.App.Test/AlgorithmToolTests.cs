@@ -22,11 +22,18 @@ public class AlgorithmToolTests
     private const string WandId = "layeron.tools.magicwand";
     private const string LassoId = "layeron.tools.magneticlasso";
 
-    // The blocky volumes put the two materials 90 grey levels apart (100 vs 10). The tolerance has
-    // to stay below that step, otherwise the grow floods through the material boundary.
-    private const double MaterialTolerance = 50;
+    // Tolerance is a percentage of the element type's full range now: 5 % of the 8-bit range is
+    // ~12.75 raw levels, comfortably below the 90-level step between the two materials.
+    private const double MaterialTolerance = 5;
 
     private static (ISession Session, Big3DBitMap Mask, SliceToolService Service) CreateWithVolume(Big3DArray<byte> volume)
+        => Bind(volume);
+
+    /// <summary>16-bit twin of <see cref="CreateWithVolume"/>, so the wand's scaling is exercised.</summary>
+    private static (ISession Session, Big3DBitMap Mask, SliceToolService Service) CreateWithVolume16(Big3DArray<ushort> volume)
+        => Bind(volume);
+
+    private static (ISession Session, Big3DBitMap Mask, SliceToolService Service) Bind(ReadonlyBig3DArray volume)
     {
         var sessions = new SessionManager();
         var session = sessions.CreateSession();
@@ -44,6 +51,16 @@ public class AlgorithmToolTests
     private static Big3DArray<byte> Volume(int sx, int sy, int sz, Func<int, int, int, byte> value)
     {
         var volume = new Big3DArray<byte>(sx, sy, sz);
+        for (var z = 0; z < sz; z++)
+        for (var y = 0; y < sy; y++)
+        for (var x = 0; x < sx; x++)
+            volume[x, y, z] = value(x, y, z);
+        return volume;
+    }
+
+    private static Big3DArray<ushort> Volume16(int sx, int sy, int sz, Func<int, int, int, ushort> value)
+    {
+        var volume = new Big3DArray<ushort>(sx, sy, sz);
         for (var z = 0; z < sz; z++)
         for (var y = 0; y < sy; y++)
         for (var x = 0; x < sx; x++)
@@ -164,18 +181,45 @@ public class AlgorithmToolTests
         MagicWandTool.GrowSynchronouslyForTests = true;
         try
         {
-            // The grey value is the column index: tolerance 3 around the seed at x=10 means x 7..13.
+            // The grey value is the column index. 1 % of the 8-bit range is 2.55 raw levels, so a
+            // seed at x=10 grows to x 8..12 (a difference of 3 is already outside the tolerance).
             var (_, mask, service) = CreateWithVolume(Volume(32, 32, 8, (x, _, _) => (byte)x));
-            service.SetNumber(WandId, "tolerance", 3);
+            service.SetNumber(WandId, "tolerance", 1);
             service.ActivateTool(WandId);
 
             Pointer(service, SlicePlane.XY, 4, 10, 16, SlicePointerPhase.Press);
 
             Assert.IsTrue(mask[10, 16, 4], "the seed is always part of the region");
-            Assert.IsTrue(mask[7, 16, 4], "the lower tolerance bound");
-            Assert.IsTrue(mask[13, 16, 4], "the upper tolerance bound");
-            Assert.IsFalse(mask[6, 16, 4], "just below the lower bound stays out");
-            Assert.IsFalse(mask[14, 16, 4], "just above the upper bound stays out");
+            Assert.IsTrue(mask[8, 16, 4], "the lower tolerance bound");
+            Assert.IsTrue(mask[12, 16, 4], "the upper tolerance bound");
+            Assert.IsFalse(mask[7, 16, 4], "just below the lower bound stays out");
+            Assert.IsFalse(mask[13, 16, 4], "just above the upper bound stays out");
+        }
+        finally
+        {
+            MagicWandTool.GrowSynchronouslyForTests = false;
+            MagicWandTool.SliceReaderOverrideForTests = null;
+        }
+    }
+
+    [TestMethod]
+    public void MagicWand_Tolerance_ScalesWithTheElementType()
+    {
+        MagicWandTool.GrowSynchronouslyForTests = true;
+        try
+        {
+            // The same 1 % of a 16-bit range is 655.35 raw levels. Three materials step 1000 -> 1600
+            // -> 2000: 1 % reaches 1600 but not 2000, which is more than 655 above the seed.
+            var (_, mask, service) = CreateWithVolume16(Volume16(32, 32, 8, (x, _, _) =>
+                (ushort)(x < 16 ? 1000 : x < 24 ? 1600 : 2000)));
+            service.SetNumber(WandId, "tolerance", 1);
+            service.ActivateTool(WandId);
+
+            Pointer(service, SlicePlane.XY, 4, 5, 16, SlicePointerPhase.Press);
+
+            Assert.IsTrue(mask[5, 16, 4], "the seed");
+            Assert.IsTrue(mask[20, 16, 4], "655 raw levels bridge the +600 material step");
+            Assert.IsFalse(mask[25, 16, 4], "the +1000 material is beyond one percent of the range");
         }
         finally
         {

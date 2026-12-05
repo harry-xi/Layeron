@@ -563,6 +563,7 @@ public interface ISliceToolContext
     int GetPlaneIndex(SlicePlane plane);      // current slice (crosshair)
     int GetPlaneCount(SlicePlane plane);      // number of slices; valid indices are [0, count)
     double[,] ReadSlice(SlicePlane plane, int index);   // raw grayscale, [V, U], no display LUT
+    double GetIntensityMax();                 // 255 for 8-bit, 65535 for 16-bit, 0 when unloaded
 
     bool CanEdit { get; }                     // volume loaded and an active mask layer exists
     MaskWriteMode WriteMode { get; }          // shared add/erase switch from the toolbox
@@ -581,6 +582,7 @@ The capability surface handed to the active tool:
 
 - **Threading:** every member is UI-thread-only. A tool that computed on a background thread calls `Post` and does its `Write` / `SetOverlay` work there; `Post` runs inline when already on the UI thread.
 - **Geometry:** `GetPlaneU` / `GetPlaneV` size the `[V, U]` buffers, `GetPlaneIndex` is the current slice and `GetPlaneCount` bounds it. `ReadSlice` returns **raw values** — tolerance and gradient algorithms must see the real data, not the window/level LUT.
+- **Intensity range:** `GetIntensityMax` is the element type's full scale (255 for 8-bit, 65535 for 16-bit, 0 when nothing is loaded). Express any intensity threshold as a **fraction of this range** so one option value behaves identically on either bit depth — the magic wand's `tolerance` is a percentage for exactly this reason.
 - **Editing:** `CanEdit` is false when no volume is loaded or no mask layer is active; degrade gracefully rather than calling `BeginEdit`, which throws in that state. `WriteMode` is the toolbox-wide add/erase switch; show it in your UI only if your tool honours it (the brush and eraser hard-code their mode instead).
 - **Options:** the getters return the current value of an option declared in the descriptor, falling back to the descriptor default.
 

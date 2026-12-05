@@ -638,6 +638,7 @@ public interface ISliceToolContext
     int GetPlaneIndex(SlicePlane plane);                 // 当前层号（十字线）
     int GetPlaneCount(SlicePlane plane);                 // 层数；合法层号 [0, count)
     double[,] ReadSlice(SlicePlane plane, int index);    // 原始灰度 [V, U]，不经窗位 LUT
+    double GetIntensityMax();                            // 8-bit=255，16-bit=65535，未加载=0
 
     bool CanEdit { get; }
     MaskWriteMode WriteMode { get; }
@@ -653,6 +654,8 @@ public interface ISliceToolContext
 ```
 
 - 几何读取都按平面寻址；`GetPlaneU` / `GetPlaneV` 就是 `[V, U]` 区域的列数 / 行数。
+- `ReadSlice` 返回**原始灰度**（不经窗位 LUT），容差 / 梯度类算法看到的是真实数据。
+- `GetIntensityMax` 给出元素类型的满量程（8-bit 255、16-bit 65535，未加载为 0）。任何灰度阈值都应以**满量程的比例**表达，这样一个选项值在两种位深下行为一致——魔棒的 `tolerance` 因此是百分比。
 - `CanEdit` 在“有体数据且存在活动掩膜层”时为 `true`；为 `false` 时工具应优雅降级（不开始手势、不写掩膜），而不是抛异常。
 - `WriteMode` 是工具箱共享的“添加 / 擦除”开关，区域工具把它透传给 `Write`；笔刷 / 橡皮这类本身就是模式的具象化的工具可以忽略它。
 - `SetOverlay` 设置（传 `null` 清除）本工具的瞬态预览，下一帧生效；宿主只在与 `Plane` / `Index` 匹配的视图上画它。
