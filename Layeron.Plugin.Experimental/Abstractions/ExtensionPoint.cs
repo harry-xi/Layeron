@@ -47,12 +47,24 @@ public static class ExtensionPointIdentity
 
 
 /// <summary>
+/// A single contribution together with the plugin that registered it. The owner is recorded by the
+/// registry at <c>Contribute</c> time, so a contributed value cannot claim a different identity.
+/// </summary>
+public sealed class ExtensionContribution<T>(T value, string ownerPluginId)
+{
+    public T Value { get; } = value;
+
+    /// <summary>Id of the plugin that registered this contribution.</summary>
+    public string OwnerPluginId { get; } = ownerPluginId;
+}
+
+/// <summary>
 /// A named slot shared by all plugins. Contributions are tagged with their owner plugin so the
 /// owning context can remove them on unload; the point itself is owned by whoever defined it.
 /// </summary>
 public sealed class ExtensionPoint<T> : IExtensionPoint
 {
-    private readonly List<Item> _items = [];
+    private readonly List<ExtensionContribution<T>> _contributions = [];
 
     internal ExtensionPoint(string id, string? displayName, string? ownerPluginId)
     {
@@ -70,57 +82,56 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
     public Type ContributionType => typeof(T);
 
     /// <summary>Raised after a contribution is added.</summary>
-    public event Action<T>? Added;
+    public event Action<ExtensionContribution<T>>? Added;
 
     /// <summary>Raised after a contribution is removed.</summary>
-    public event Action<T>? Removed;
+    public event Action<ExtensionContribution<T>>? Removed;
 
-    /// <summary>Contributions in registration order.</summary>
-    public IReadOnlyList<T> Items => [.. _items.Select(item => item.Value)];
+    /// <summary>Contributed values in registration order.</summary>
+    public IReadOnlyList<T> Items => [.. _contributions.Select(item => item.Value)];
+
+    /// <summary>
+    /// Contributions in registration order, each tagged with the plugin that registered it. Use
+    /// this instead of adding an identity member to the contract.
+    /// </summary>
+    public IReadOnlyList<ExtensionContribution<T>> Contributions => [.. _contributions];
 
     IReadOnlyList<object> IExtensionPoint.Items =>
-        [.. _items.Select(item => (object)item.Value!)];
+        [.. _contributions.Select(item => (object)item.Value!)];
 
-    public int Count => _items.Count;
+    public int Count => _contributions.Count;
 
     /// <summary>
     /// Adds a contribution. If a subscriber throws, the contribution is rolled back before the
     /// exception escapes, so a failed notification cannot leave a live item without an owner handle.
     /// </summary>
-    internal IDisposable Add(T value, string? ownerPluginId)
+    internal IDisposable Add(T value, string ownerPluginId)
     {
-        var item = new Item(value, ownerPluginId);
-        _items.Add(item);
+        var contribution = new ExtensionContribution<T>(value, ownerPluginId);
+        _contributions.Add(contribution);
 
         try
         {
-            Added?.Invoke(value);
+            Added?.Invoke(contribution);
         }
         catch
         {
-            _items.Remove(item);
+            _contributions.Remove(contribution);
             throw;
         }
 
-        return new Handle(this, item);
+        return new Handle(this, contribution);
     }
 
-    private void Remove(Item item)
+    private void Remove(ExtensionContribution<T> contribution)
     {
-        if (!_items.Remove(item))
+        if (!_contributions.Remove(contribution))
             return;
 
-        Removed?.Invoke(item.Value);
+        Removed?.Invoke(contribution);
     }
 
-    private sealed class Item(T value, string? ownerPluginId)
-    {
-        public T Value { get; } = value;
-
-        public string? OwnerPluginId { get; } = ownerPluginId;
-    }
-
-    private sealed class Handle(ExtensionPoint<T> point, Item item) : IDisposable
+    private sealed class Handle(ExtensionPoint<T> point, ExtensionContribution<T> contribution) : IDisposable
     {
         private bool _disposed;
 
@@ -130,7 +141,7 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
                 return;
 
             _disposed = true;
-            point.Remove(item);
+            point.Remove(contribution);
         }
     }
 }
@@ -164,8 +175,8 @@ public static class ExtensionPointExtensions
     /// </summary>
     public static IDisposable Subscribe<T>(
         this ExtensionPoint<T> point,
-        Action<T> added,
-        Action<T>? removed = null)
+        Action<ExtensionContribution<T>> added,
+        Action<ExtensionContribution<T>>? removed = null)
     {
         ArgumentNullException.ThrowIfNull(point);
         ArgumentNullException.ThrowIfNull(added);

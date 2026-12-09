@@ -126,7 +126,6 @@ public sealed record PluginDescriptor
 [ExtensionPointId("experimental.sample.observers")]
 public interface ISampleObserver
 {
-    string Id { get; }
     void OnMessage(SampleMessage message, Action<string> reply);
 }
 
@@ -138,7 +137,7 @@ public sealed record SampleMessage(int Sequence, string From, string Text);
 ```csharp
 // Sample.App：定义点，并订阅新观察者
 var point = context.Registry.DefinePoint<ISampleObserver>(displayName: "Sample observers");
-context.Registry.Track(point.Subscribe(observer => OnObserverAdded(observer)));
+context.Registry.Track(point.Subscribe(contribution => OnObserverAdded(contribution)));
 ```
 
 消费者也只按类型获取和贡献：
@@ -150,6 +149,19 @@ if (context.Registry.GetPoint<ISampleObserver>() is null)
 
 context.Registry.Contribute<ISampleObserver>(new FeatureObserver(context.PluginId));
 ```
+
+贡献者身份不需要写进契约。`Contribute` 时注册表已经把 `context.PluginId` 记录为所有者，`point.Contributions` 把值和所有者一起暴露出来：
+
+```csharp
+foreach (var contribution in point.Contributions)
+    Console.WriteLine($"{contribution.OwnerPluginId} -> {contribution.Value}");
+
+// 订阅 Added 回调时拿到的也是带所有者的贡献
+context.Registry.Track(point.Subscribe(contribution =>
+    Console.WriteLine(contribution.OwnerPluginId)));
+```
+
+这样消息来源由宿主在注册时确定，而不是由插件在契约里自报；契约也可以少一个与扩展机制无关的成员。
 
 没有 `[ExtensionPointId]` 时会退化为类型全名。只有同一个契约需要多个互相独立的点时，才额外传一个局部 key。契约也可以完全由插件自己携带，宿主不引用它：
 
@@ -177,8 +189,8 @@ Check.Equal("Layeron.Plugin.Experimental.Sample.Points", left.ContributionType.A
 共享契约不是只能用来“收集静态列表”。示例里的 App 插件是消息中枢：
 
 1. App 在 `OnLoad` 定义 `ISampleObserver` 点，并订阅 `Added`；
-2. Feature/Top 激活时把自己注册为观察者；
-3. App 立刻向所有观察者广播 `welcome`；
+2. Feature/Top 激活时把自己注册为观察者，注册表记录贡献者 id；
+3. App 用 `contribution.OwnerPluginId` 作为来源，向所有观察者广播 `welcome`；
 4. 观察者通过 `reply` 回调把 `feature-ack` / `top-ack` 发回中枢；
 5. 中枢把回复继续广播给其他观察者，并把每条消息写入自己的 transcript 和递增序号。
 

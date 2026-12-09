@@ -119,7 +119,7 @@ internal static class SamplePaths
 
         while (directory is not null)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "Layeron.slnx")))
+            if (File.Exists(Path.Combine(directory.FullName, "Layeron.Plugin.Experimental.slnx")))
                 return directory.FullName;
 
             directory = directory.Parent;

@@ -9,12 +9,14 @@ namespace Layeron.Plugin.Experimental.Sample.Metrics;
 /// whole contract group, which is what lets a new <see cref="IMetricSink"/> identity replace the old
 /// one without any plugin observing a stale type.
 /// </para>
+/// <para>
+/// Like every contract, it has no id member: the registry records which plugin contributed a sink,
+/// and that owner is what the hub attributes a reading to.
+/// </para>
 /// </summary>
 [ExtensionPointId("experimental.sample.metrics")]
 public interface IMetricSink
 {
-    string Id { get; }
-
     void OnMetric(MetricReading reading);
 }
 

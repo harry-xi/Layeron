@@ -29,7 +29,7 @@ public sealed class SampleApplicationPlugin : IApplicationPlugin
         Record("OnLoad");
 
         _observers = _context.Registry.DefinePoint<ISampleObserver>(displayName: "Sample observers");
-        _context.Registry.Track(_observers.Subscribe(observer => OnObserverAdded(observer)));
+        _context.Registry.Track(_observers.Subscribe(OnObserverAdded));
     }
 
     public void Activate() => Record("Activate");
@@ -42,10 +42,11 @@ public sealed class SampleApplicationPlugin : IApplicationPlugin
         Record($"transcript:{_transcript.Count}");
     }
 
-    private void OnObserverAdded(ISampleObserver observer)
+    private void OnObserverAdded(ExtensionContribution<ISampleObserver> contribution)
     {
-        Record($"observer-added:{observer.Id}");
-        Enqueue("sample.app", $"welcome {observer.Id}");
+        var observerId = contribution.OwnerPluginId;
+        Record($"observer-added:{observerId}");
+        Enqueue("sample.app", $"welcome {observerId}");
     }
 
     /// <summary>
@@ -80,13 +81,13 @@ public sealed class SampleApplicationPlugin : IApplicationPlugin
         _transcript.Add(message);
         Record($"message:{message.Sequence}:{message.From}:{message.Text}");
 
-        foreach (var observer in _observers.Items)
+        foreach (var contribution in _observers.Contributions)
         {
-            var observerId = observer.Id;
+            var observerId = contribution.OwnerPluginId;
 
             try
             {
-                observer.OnMessage(message, reply => Enqueue(observerId, reply));
+                contribution.Value.OnMessage(message, reply => Enqueue(observerId, reply));
             }
             catch (Exception ex)
             {

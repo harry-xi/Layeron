@@ -10,13 +10,15 @@ namespace Layeron.Plugin.Experimental.Sample.Actions;
 /// plugin-published contract assembly so the provider and every observer see the same
 /// <see cref="ISampleObserver"/>.
 /// </para>
+/// <para>
+/// The contract deliberately has no id member. The hub attributes a message to the plugin that
+/// contributed the observer, which the registry records as
+/// <see cref="ExtensionContribution{T}.OwnerPluginId"/>.
+/// </para>
 /// </summary>
 [ExtensionPointId("experimental.sample.observers")]
 public interface ISampleObserver
 {
-    /// <summary>Stable observer id; the demo uses the plugin id.</summary>
-    string Id { get; }
-
     /// <summary>
     /// Called for every message the application broadcasts.
     /// <paramref name="reply"/> sends a message back through the same hub.

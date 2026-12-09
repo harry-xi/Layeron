@@ -35,8 +35,6 @@ public sealed class SampleMetricsReaderPlugin : IPlugin
 
 internal sealed class ReaderSink(string pluginId, IPluginLog log) : IMetricSink
 {
-    public string Id => pluginId;
-
     public void OnMetric(MetricReading reading) =>
         log.Info($"{pluginId}:metric:{reading.Name}={reading.Value} from {reading.Source}");
 }

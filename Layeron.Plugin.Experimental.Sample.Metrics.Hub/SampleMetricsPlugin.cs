@@ -24,8 +24,10 @@ public sealed class SampleMetricsPlugin : IPlugin
 
         var point = _context.Registry.DefinePoint<IMetricSink>(displayName: "Sample metric sinks");
 
-        _context.Registry.Track(point.Subscribe(sink =>
-            sink.OnMetric(new MetricReading("welcome", 1.0, _context.PluginId))));
+        // The contribution carries its owner, so the hub never asks a sink who it is.
+        _context.Registry.Track(point.Subscribe(contribution =>
+            contribution.Value.OnMetric(
+                new MetricReading("welcome", 1.0, contribution.OwnerPluginId))));
 
         _context.Registry.Track(new ActionDisposable(() => Record("Dispose")));
     }

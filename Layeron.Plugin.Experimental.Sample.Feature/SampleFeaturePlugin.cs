@@ -33,8 +33,6 @@ public sealed class SampleFeaturePlugin : IPlugin
 
 internal sealed class FeatureObserver(string pluginId, IPluginLog log) : ISampleObserver
 {
-    public string Id => pluginId;
-
     public void OnMessage(SampleMessage message, Action<string> reply)
     {
         log.Info($"{pluginId}:receive:{message.Sequence}:{message.From}:{message.Text}");
