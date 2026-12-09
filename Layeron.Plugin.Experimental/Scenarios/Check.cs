@@ -74,6 +74,14 @@ internal static class SamplePaths
 
     public static string PointsPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.Points");
 
+    public static string MetricsApi { get; } = "Layeron.Plugin.Experimental.Sample.Metrics.Api";
+
+    public static string ActionsApi { get; } = "Layeron.Plugin.Experimental.Sample.Actions.Api";
+
+    public static string MetricsHubPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.Metrics.Hub");
+
+    public static string MetricsReaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.Metrics.Reader");
+
     public static string BadLoaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.BadLoader");
 
     public static string AppChildLoaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.AppChildLoader");
@@ -86,6 +94,15 @@ internal static class SamplePaths
         AppContext.BaseDirectory,
         "plugins.shared",
         "Layeron.Plugin.Experimental.Sample.Actions.Api.dll");
+
+    /// <summary>The shared contract directory the demo executable deploys into.</summary>
+    public static string SharedContractDirectory { get; } = Path.Combine(
+        AppContext.BaseDirectory,
+        "plugins.shared");
+
+    /// <summary>Deployed copy of a contract assembly, by simple name.</summary>
+    public static string Shared(string assemblyName) =>
+        Path.Combine(SharedContractDirectory, $"{assemblyName}.dll");
 
     private static string PluginPath(string projectName) =>
         Path.Combine(

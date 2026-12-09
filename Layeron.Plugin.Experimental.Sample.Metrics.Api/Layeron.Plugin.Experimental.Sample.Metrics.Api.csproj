@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Layeron.Plugin.Experimental.Sample.Metrics</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compile-time only: the host supplies this assembly from the contract group context. -->
+    <ProjectReference Include="..\Layeron.Plugin.Experimental\Layeron.Plugin.Experimental.csproj" Private="false" />
+  </ItemGroup>
+
+  <!--
+    A contract published by a reloadable plugin. Because the owner can be hot reloaded, this
+    contract is hot updatable: the host rebuilds the whole group that shares it.
+  -->
+  <Target Name="DeploySharedContract" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)"
+          DestinationFolder="..\Layeron.Plugin.Experimental\bin\$(Configuration)\$(TargetFramework)\plugins.shared"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

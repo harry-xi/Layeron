@@ -22,7 +22,9 @@ internal sealed class ScenarioHost : IPluginHostServices, IPluginLog
 
     public void Debug(string message)
     {
-        // Debug is intentionally quiet; run the demo to see the meaningful events.
+        // Debug is intentionally quiet; set LAYERON_PLUGIN_DEBUG=1 to see load-context churn.
+        if (Environment.GetEnvironmentVariable("LAYERON_PLUGIN_DEBUG") == "1")
+            Console.WriteLine($"  [debug] {message}");
     }
 
     public void Info(string message)
@@ -41,6 +43,8 @@ internal sealed class ScenarioHost : IPluginHostServices, IPluginLog
         message.StartsWith("Unloaded plugin ", StringComparison.Ordinal) ||
         message.StartsWith("Unloading ", StringComparison.Ordinal) ||
         message.StartsWith("Reloaded source ", StringComparison.Ordinal) ||
+        message.StartsWith("Contract roots frozen", StringComparison.Ordinal) ||
+        message.StartsWith("Contract refresh:", StringComparison.Ordinal) ||
         message.StartsWith("Registered plugin source ", StringComparison.Ordinal);
 }
 

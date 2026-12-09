@@ -7,6 +7,10 @@ var scenarios = new (string Name, Action Run)[]
     ("constructor injection", Scenarios.ConstructorInjection),
     ("typed extension point identity", Scenarios.TypedPointIdentity),
     ("child loaders", Scenarios.ChildLoaders),
+    ("contract tree + optional dependency", ContractScenarios.ContractTreeAndOptionalDependency),
+    ("contract hot update reloads the publisher subtree", ContractScenarios.ContractHotUpdate),
+    ("contract roots are frozen", ContractScenarios.ContractRootsAreFrozen),
+    ("optional dependencies", ContractScenarios.OptionalDependencies),
     ("dependency validation", Scenarios.DependencyValidation)
 };
 

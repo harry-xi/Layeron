@@ -29,6 +29,8 @@ internal sealed class PluginContext : IPluginContext
     public string? PluginDirectory =>
         Descriptor.AssemblyPath is { } path ? Path.GetDirectoryName(path) : null;
 
+    public PluginDescriptor? GetDependency(string pluginId) => _manager.Describe(pluginId, Descriptor.Id);
+
     public bool IsDisposed { get; private set; }
 
     internal IDisposable Track(IDisposable disposable)

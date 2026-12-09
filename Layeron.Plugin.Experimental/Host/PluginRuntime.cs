@@ -3,9 +3,9 @@ namespace Layeron.Plugin.Experimental;
 /// <summary>
 /// Host-internal state for one active plugin activation.
 /// <para>
-/// This is deliberately not part of the public API. It binds the four things the host must own
-/// together: the descriptor the activation came from, the plugin instance, the context that owns
-/// its registrations, and the collectible load context when the plugin came from an assembly.
+/// This is deliberately not part of the public API. It binds the things the host must own together:
+/// the descriptor the activation came from, the plugin instance, the context that owns its
+/// registrations, and the collectible load context when the plugin came from an assembly.
 /// </para>
 /// <para>
 /// A reload ends one activation and starts another, so this is not a stable identity; the
@@ -43,4 +43,3 @@ internal sealed class PluginRuntime
     /// <summary>Monotonic activation order; dependencies always have a lower value than dependents.</summary>
     public long ActivationOrder { get; }
 }
-

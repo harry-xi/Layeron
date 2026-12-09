@@ -21,6 +21,8 @@
     <AssemblyMetadata Include="LayeronExperimentalPluginDescription" Value="Application-lifetime sample that publishes an extension point." />
     <AssemblyMetadata Include="LayeronExperimentalPluginApiVersion" Value="1.0" />
     <AssemblyMetadata Include="LayeronExperimentalPluginLifetime" Value="app" />
+    <!-- Contracts this plugin publishes; the host reads the owner to decide mutability. -->
+    <AssemblyMetadata Include="LayeronExperimentalPluginContracts" Value="Layeron.Plugin.Experimental.Sample.Actions.Api" />
   </ItemGroup>
 
 </Project>

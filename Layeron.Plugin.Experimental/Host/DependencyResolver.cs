@@ -41,6 +41,11 @@ internal static class DependencyResolver
             {
                 if (!available.TryGetValue(dependency.Id, out var provider))
                 {
+                    // An optional dependency is a probe: its absence is a valid state, and the
+                    // plugin checks for it at activation time. It contributes no edge at all.
+                    if (dependency.Optional)
+                        continue;
+
                     Fail(candidate.Id, $"Missing dependency '{dependency.Id}'.");
                     break;
                 }

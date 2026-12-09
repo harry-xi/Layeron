@@ -2,9 +2,9 @@
 
 这是一个**完全独立**的设计实验：不引用、不替换也不修改现有的 `Layeron.Plugin.*`、应用启动流程或任何插件。它的目的只有一个——用尽可能少的代码，把下一轮插件系统重构最想验证的四个概念跑通：
 
-1. **显式依赖关系**：插件声明自己依赖谁，宿主负责排序、校验、级联卸载和级联热重载。
+1. **显式依赖关系**：插件声明自己依赖谁，宿主负责排序、校验、级联卸载和级联热重载；依赖可以是必需的，也可以是可选的。
 2. **应用生命周期插件**：随 App 启动、启用、关闭而运作，明确不支持热重载。
-3. **插件发布的共享契约**：扩展点契约由插件携带并通过 `plugins.shared` 共享，使类型在发布者和消费者之间保持同一身份。
+3. **插件发布的共享契约**：契约总是由插件发布；契约上下文沿依赖图生成，每个插件只拥有自己发布的契约，消费者沿祖先链解析，因此契约可以随发布者插件一起热更新，而树根（宿主 + App 插件）是不可变的。
 4. **子加载器**：App 生命周期插件可以注册插件源，把自己的子插件带入同一套依赖图和生命周期。
 
 系统实现和一个可启动的应用核心都在 `Layeron.Plugin.Experimental`；所有展示真实加载行为的插件都是独立的插件项目：
@@ -24,6 +24,9 @@ Layeron.Plugin.Experimental/
 - `Sample.App`：发布契约的 App 生命周期插件
 - `Sample.Feature`：依赖 App 的可重载插件
 - `Sample.Top`：依赖 Feature 的可重载插件
+- `Sample.Metrics.Api`：**可重载插件**发布的契约，用来验证契约热更新
+- `Sample.Metrics.Hub`：可重载插件，发布 metrics 契约并定义扩展点
+- `Sample.Metrics.Reader`：可重载消费者，同时声明一个缺失的可选依赖
 - `Sample.Loader`：App 生命周期子插件加载器
 - `Sample.Points`：自带 keyed 契约的插件
 - `Sample.BadLoader`：可重载插件尝试当加载器，必须被拒绝
@@ -197,7 +200,11 @@ sample.app:transcript:5
 
 ## 共享契约模型
 
-这是本实验里最接近现有 App 的部分。契约由发布它的插件项目引用，但**不复制进插件自己的输出目录**：
+这是本实验里最接近现有 App 的部分。核心判断只有一句：
+
+> **契约不是宿主资产，而是插件的产物。一个契约由某个插件发布，所以"更新契约"和"热更新发布它的插件"是同一件事。**
+
+契约项目仍然由发布它的插件引用，但**不复制进插件自己的输出目录**：
 
 ```xml
 <!-- Sample.App / Sample.Feature / Sample.Top -->
@@ -206,24 +213,97 @@ sample.app:transcript:5
     Private="false" />
 ```
 
-契约项目把自己部署到宿主输出目录的 `plugins.shared`：
+发布者插件在程序集元数据里声明自己发布了哪些契约，契约项目把自己部署到宿主输出目录的 `plugins.shared`：
+
+```xml
+<!-- Sample.App：声明契约归属 -->
+<AssemblyMetadata Include="LayeronExperimentalPluginContracts"
+                  Value="Layeron.Plugin.Experimental.Sample.Actions.Api" />
+```
 
 ```
 Layeron.Plugin.Experimental/bin/Debug/net10.0/
   plugins.shared/
     Layeron.Plugin.Experimental.Sample.Actions.Api.dll
-  Layeron.Plugin.Experimental.dll
+    Layeron.Plugin.Experimental.Sample.Metrics.Api.dll
 ```
 
-宿主侧的 `PluginSharedAssemblies` 用一个**非 collectible** 的 `AssemblyLoadContext` 加载整个目录。每个插件的 collectible load context 按以下顺序解析：
+### 结构与依赖树一致：一条 DAG，两种上下文
 
-1. 共享契约上下文；
-2. 宿主进程已有的程序集（默认上下文）；
-3. 插件自己的私有依赖。
+契约上下文不是"把共享契约的插件合并成一个组"，而是**沿着依赖图长出来的**：
 
-因此 `ISampleObserver` 和 `SampleMessage` 在 App、Feature、Top 中都是同一个 `Type`。如果共享契约没有被正确加载，Feature 找不到 App 定义的点，演示会直接失败，而不是静默地产生一个空扩展点。
+```
+RootContractContext         (App 插件发布, 非 collectible, 永不替换)
+  └── PluginContractContext (可重载插件发布, collectible, 随发布者子树重建)
+        └── PluginLoadContext (每插件一个, 只装插件本体 + 私有依赖)
+```
 
-宿主本身**不引用**这个契约程序集。演示通过非泛型的 `manager.GetPoint("experimental.sample.observers")` 检查点数、契约类型和程序集位置，避免把插件契约变成宿主编译依赖。这一点也对应现有系统中“App 只负责部署 `plugins.shared`，不直接依赖每个插件 API”的边界。
+- **每个插件只拥有自己发布的契约**；没发布契约的插件没有上下文。
+- 消费者**不复制、不合并**祖先的上下文，而是在解析时按拓扑顺序询问自己的祖先：
+  `自己 → 祖先（依赖优先）→ 宿主携带 → 私有目录`。
+- 两个互不依赖的插件永远不会共享上下文；而任何需要看到同一契约的两个插件，必然都在发布者的下游（由下面的规则强制），于是它们沿祖先路径解析到同一个 `Type`。
+
+这比"按契约引用合并成连通分量"更细：重载一个中间插件只重建**它自己的子树**，祖先的契约身份完全不动。
+
+### 树根是不可变的，而且是不同的类型
+
+根 = `host`（宿主携带的程序集，驻留 default ALC）+ 所有 App 生命周期插件发布的契约。
+
+它不是"同一个上下文类里的一个 pinned 标记"，而是**独立的类型** `RootContractContext`：
+
+- 非 collectible，进程生命周期内一直映射；
+- 不在任何释放路径里（`ReleasePluginContractContext` 只接受 `PluginContractContext`）；
+- 没有任何 API 把它当作更新目标 —— **"更新根"这件事无法表达，而不是被拒绝。**
+
+App 阶段一结束，`FreezeContractRoots()` 把根**封存**：
+
+```csharp
+Check.True(manager.ContractRootsFrozen);          // App 阶段之后
+Check.Sequence(manager.ContractRoots, "host", "sample.app");
+```
+
+之后根集合不会再变，下面的可重载子树可以任意重建。
+
+### 三条由根推出、并在加载期强制执行的规则
+
+| 规则 | 为什么 |
+|---|---|
+| App 插件不得引用可重载插件发布的契约 | 否则根会绑定到一个可被替换的类型，根的不可变性就破了 |
+| 引用了某个契约，必须（直接或传递）依赖它的发布者 | 否则发布者可以先卸载，消费者仍持有陈旧类型；也保证解析链能到达发布者 |
+| 同一契约只能有一个发布者 | 两个发布者就是两个上下文，也就是两个类型 |
+
+三条都在 `ContractOwnership` 里检查，违反的插件**加载失败**并给出原因，而不是产生一个静默空扩展点。
+
+一个工程上的注意点：如果宿主侧代码把契约类型当作泛型实参保存下来（例如 `ExtensionPoint<IMetricSink>` 实例、缓存了 `Type` 的字典），相应的上下文会被它钉住而无法回收。功能上仍然正确（重建会得到新的类型身份），只是旧的一份会滞留到进程结束。宿主应当只通过非泛型视图（`IExtensionPoint`）长期持有契约。
+
+### 契约热更新：就是热更新发布者插件
+
+1. 可重载发布者卸载时，它的 `PluginContractContext` 被 `Unload()`；
+2. 下次激活时从 `plugins.shared` **重新读盘**创建；
+3. 读盘那一刻拿到新 DLL，于是整条子树绑定到新的 `Type`。
+
+显式入口只是把这件事做成可调用、可测试的形式：
+
+```csharp
+manager.Reload("sample.metrics");               // 发布者 + 它的整棵子树
+var report = manager.ReloadChangedContracts();  // 扫目录，只处理可重载发布者
+// report.ChangedContracts      变化的契约名
+// report.ReloadedPlugins       被重载的发布者（含子树）
+// report.RootContractsChanged  属于根的契约：只报告，重启宿主才生效
+// report.UnpublishedContracts  没有发布者的部署
+// report.Failures              重建后仍加载失败的插件
+```
+
+变化检测读的是 PE 元数据里的 **MVID**（`ModuleVersionId`），不加载程序集、不执行插件代码、也不产生需要保活的类型身份。目录监听（`FileSystemWatcher` + 防抖 + 文件占用重试）刻意留到这一层稳定之后再做薄壳。
+
+### 分发方式
+
+契约是插件发布物，所以部署布局也按这个来：
+
+- 发布者插件项目把契约 DLL 部署到 `plugins.shared`（见上面的 `DeploySharedContract` target）；
+- 宿主只扫描目录并读元数据，不引用任何具体契约程序集；
+- 一个契约升级 = 发布者插件及其契约一起换目录，然后调用 `ReloadChangedContracts()`；
+- 宿主**不会就地覆盖已映射的 DLL**（Windows 上做不到）：可重载契约靠子树重建后从新目录读盘，根契约则只能重启宿主。测试用另一个部署目录来模拟一次真实升级，并据此断言"根契约只报告、不重载"。
 
 ## 子加载器
 
@@ -316,13 +396,50 @@ manager.Add(new PluginDescriptor
 |---|---|
 | 依赖已加载 | 依赖先激活，再激活依赖者 |
 | 依赖缺失 | 依赖者失败，不会部分启动 |
+| 可选依赖缺失 | 依赖者正常激活，不建边、不校验版本 |
 | 依赖版本不足 | 依赖者失败，版本用 `System.Version` 比较 |
 | 出现环 | 环中所有插件失败 |
 | 卸载被依赖的插件 | 所有已加载的传递依赖者一起按逆序卸载 |
 | 热重载被依赖的插件 | 依赖者子树一起卸载并按拓扑顺序重新激活 |
-| App 插件依赖可重载插件 | 拒绝（会破坏“App 插件不可卸载”的保证） |
+| App 插件依赖可重载插件 | 拒绝（会破坏"App 插件不可卸载"的保证） |
 
 依赖顺序是稳定的：同一层内按插件 id 排序，测试可以断言确定的激活顺序。
+
+## 可选依赖
+
+可选依赖改变**只有"缺失"这一种情况**的含义：
+
+```xml
+<AssemblyMetadata Include="LayeronExperimentalPluginDependencies"
+                  Value="sample.metrics@1.0.0;?sample.optional@1.0.0" />
+```
+
+```csharp
+public sealed record PluginDependency(string Id, string? MinimumVersion = null, bool Optional = false);
+```
+
+规则：
+
+| 状态 | 行为 |
+|---|---|
+| 缺失 | 不失败、不建边、不参与版本校验 |
+| 存在 | **完全等价于必需依赖**：参与排序、版本校验、级联卸载/重载 |
+
+"存在即真边"是刻意的：插件一旦绑定了一个依赖实例，就不能在它被替换后继续运行，否则"插件永远观察不到陈旧依赖"这条不变量就破了。可选只表示"我可以没有它启动"，不表示"我可以容忍它在运行中消失"。
+
+插件在激活时探测：
+
+```csharp
+var optional = context.GetDependency("sample.optional");
+if (optional is not null)
+{
+    // 只在 provider 真的加载过时走这条分支。
+}
+```
+
+`IPluginContext.GetDependency(id)` 返回 `PluginDescriptor?`，必需和可选依赖都可以查；不需要为了"能力探测"再发明一个共享契约类型。
+
+**后出现的可选依赖不会自动重载依赖者。** 用户装上 provider 之后，已经激活的 consumer 仍按"不存在"运行，直到显式 `Reload("consumer")`。这样一次安装不会引发隐式的卸载风暴，行为可预测。
 
 ## 应用生命周期插件
 
@@ -351,7 +468,7 @@ Shutdown:
 - 注册即副作用，context 释放时按**逆序**自动回滚；
 - `DefinePoint<T>` / `GetPoint<T>` / `Contribute<T>` 支持跨插件扩展点，点身份由契约类型和可选 key 自动派生；
 - 程序集插件在独立的 collectible `AssemblyLoadContext` 中加载；
-- 插件发布的契约在 `plugins.shared` 中由单独的共享上下文加载，所有插件解析到同一份类型；
+- 插件发布的契约由发布者自己的上下文承载：App 插件发布的是非 collectible 的根上下文，可重载插件发布的是随其子树重建的 collectible 上下文；
 - 宿主已有程序集（包括 `IPlugin` 契约）始终从默认上下文解析，保证插件入口类型只有一份。
 
 ## 程序集插件元数据
@@ -361,13 +478,14 @@ Shutdown:
 ```xml
 <AssemblyMetadata Include="LayeronExperimentalPluginId" Value="sample.feature" />
 <AssemblyMetadata Include="LayeronExperimentalPluginName" Value="Sample Feature" />
-<AssemblyMetadata Include="LayeronExperimentalPluginVersion" Value="1.1.0" />
+<AssemblyMetadata Include="LayeronExperimentalPluginVersion" Value="1.0.0" />
 <AssemblyMetadata Include="LayeronExperimentalPluginApiVersion" Value="1.0" />
 <AssemblyMetadata Include="LayeronExperimentalPluginLifetime" Value="reloadable" />
-<AssemblyMetadata Include="LayeronExperimentalPluginDependencies" Value="sample.app@1.0.0;another.plugin@2.0.0" />
+<AssemblyMetadata Include="LayeronExperimentalPluginDependencies" Value="sample.app@1.0.0;?another.plugin@2.0.0" />
+<AssemblyMetadata Include="LayeronExperimentalPluginContracts" Value="Layeron.Plugin.Experimental.Sample.Feature.Api" />
 ```
 
-`ApiVersion` 是必填项：缺少该元数据的程序集会被跳过并记录警告，不会被当成当前 API 版本。`Lifetime` 取 `reloadable` 或 `app`。依赖格式为 `id` 或 `id@最低版本`，用分号分隔。
+`ApiVersion` 是必填项：缺少该元数据的程序集会被跳过并记录警告，不会被当成当前 API 版本。`Lifetime` 取 `reloadable` 或 `app`。依赖格式为 `id` 或 `id@最低版本`，前缀 `?` 表示可选，用分号分隔。`Contracts` 列出该插件发布到 `plugins.shared` 的契约程序集简单名。
 
 ## 运行
 
@@ -387,7 +505,11 @@ dotnet run --project Layeron.Plugin.Experimental --no-build
 3. 构造函数注入：context 在构造、激活、释放三个阶段是同一个对象，构造函数失败会回滚；
 4. 类型驱动的扩展点身份，以及同一契约的多个 keyed point；
 5. 子加载器、子插件依赖、`ReloadSource` 子树重建，以及由真实程序集 `Sample.BadLoader` / `Sample.AppChildLoader` 验证的加载器生命周期限制；
-6. 缺失依赖、环、版本不足、App→可重载依赖、启动后新增 App 插件等失败路径。
+6. 契约上下文沿依赖图生成、树根固定、缺失的可选依赖可被观察；
+7. 契约热更新：换一份部署目录，`ReloadChangedContracts()` 重载发布者及其子树，消费者绑定到新的契约类型身份；
+8. 根契约只报告不重载（`RootContractsChanged`，需重启宿主）；
+9. 可选依赖：缺失可激活、存在即真边、后安装不自动重载、存在时仍校验最低版本；
+10. 缺失依赖、环、版本不足、App→可重载依赖、启动后新增 App 插件等失败路径。
 
 全部通过时退出码为 `0`。
 
@@ -397,7 +519,8 @@ dotnet run --project Layeron.Plugin.Experimental --no-build
 
 - 嵌套加载器（加载器再发现加载器）；当前限制为一层，App 插件加载可重载子插件；
 - 插件源发现 App 生命周期插件；
-- 用户可写的第二个共享契约目录、契约版本矩阵、插件商店/签名；
+- 契约的并行版本矩阵（同一个契约同时保留多个版本供不同子树选择）、插件商店/签名；
+- `FileSystemWatcher` 驱动的自动契约更新；目前由显式 `ReloadChangedContracts()` 触发，watcher 是它之上的薄壳；
 - UI 工具面板、菜单、文档等具体宿主贡献类型；
 - 嵌套子作用域；
 - 通用 DI 容器：构造函数只接收唯一的 `IPluginContext`，不解析任意服务；

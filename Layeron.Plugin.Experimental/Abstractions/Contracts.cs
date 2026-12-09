@@ -20,10 +20,21 @@ public enum PluginLifetime
 /// <summary>
 /// A dependency on another plugin. <paramref name="MinimumVersion"/> is optional and is compared
 /// with <see cref="PluginDescriptor.Version"/> using <see cref="Version"/> semantics.
+/// <para>
+/// <paramref name="Optional"/> changes only what a <em>missing</em> provider means. Once the
+/// provider is loaded the dependency is indistinguishable from a required one: it orders
+/// activation, enforces the minimum version and participates in cascade unload and reload. That
+/// keeps the "no plugin ever observes a stale dependency instance" invariant intact; an optional
+/// dependency is a probe, not a weaker edge.
+/// </para>
 /// </summary>
-public sealed record PluginDependency(string Id, string? MinimumVersion = null)
+public sealed record PluginDependency(
+    string Id,
+    string? MinimumVersion = null,
+    bool Optional = false)
 {
-    public override string ToString() => MinimumVersion is null ? Id : $"{Id}@{MinimumVersion}";
+    public override string ToString() =>
+        $"{(Optional ? "?" : string.Empty)}{(MinimumVersion is null ? Id : $"{Id}@{MinimumVersion}")}";
 }
 
 /// <summary>
@@ -64,6 +75,14 @@ public sealed record PluginDescriptor
 
     /// <summary>Plugins that must be loaded before this one may be activated.</summary>
     public IReadOnlyList<PluginDependency> Dependencies { get; init; } = [];
+
+    /// <summary>
+    /// Simple names of the contract assemblies this plugin publishes into the shared contract
+    /// directory. A contract is always plugin-contributed: the host only needs to know which plugin
+    /// owns it so it can decide whether the contract is fixed (its owner is application-lifetime) or
+    /// updatable (its owner can be hot reloaded).
+    /// </summary>
+    public IReadOnlyList<string> Contracts { get; init; } = [];
 
     /// <summary>Assembly to load in a collectible load context, for assembly-backed plugins.</summary>
     public string? AssemblyPath { get; init; }
@@ -164,6 +183,13 @@ public interface IPluginContext : IDisposable
     /// <summary>Folder containing the plugin assembly, when it was loaded from an assembly.</summary>
     string? PluginDirectory { get; }
 
+    /// <summary>
+    /// Describes a declared dependency if it is currently loaded, or null otherwise. Works for both
+    /// required and optional dependencies; it is the supported way to probe an optional one without
+    /// inventing a second shared contract type.
+    /// </summary>
+    PluginDescriptor? GetDependency(string pluginId);
+
     bool IsDisposed { get; }
 }
 
@@ -243,6 +269,13 @@ public static class PluginMetadataKeys
     public const string ApiVersion = "LayeronExperimentalPluginApiVersion";
     public const string Lifetime = "LayeronExperimentalPluginLifetime";
     public const string Dependencies = "LayeronExperimentalPluginDependencies";
+
+    /// <summary>
+    /// Semicolon-separated simple names of contract assemblies this plugin publishes into the shared
+    /// contract directory. A contract exists because a plugin publishes it; declaring the owner here
+    /// is what lets the host tie a contract's mutability to its owner's lifetime.
+    /// </summary>
+    public const string Contracts = "LayeronExperimentalPluginContracts";
 }
 
 /// <summary>Marks the single entry class of an assembly-backed plugin.</summary>

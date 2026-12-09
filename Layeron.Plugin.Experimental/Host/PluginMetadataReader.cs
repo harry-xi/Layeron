@@ -51,6 +51,7 @@ internal static class PluginMetadataReader
                 ApiVersion = values.GetValueOrDefault(PluginMetadataKeys.ApiVersion),
                 Lifetime = ParseLifetime(values.GetValueOrDefault(PluginMetadataKeys.Lifetime)),
                 Dependencies = ParseDependencies(values.GetValueOrDefault(PluginMetadataKeys.Dependencies)),
+                Contracts = ParseNames(values.GetValueOrDefault(PluginMetadataKeys.Contracts)),
                 AssemblyPath = assemblyPath
             };
         }
@@ -71,6 +72,10 @@ internal static class PluginMetadataReader
     /// <summary>
     /// Parses <c>id[@minVersion];id[@minVersion]</c>. One semicolon-separated value keeps the
     /// metadata format small and readable; order is not significant because the host sorts the graph.
+    /// <para>
+    /// A leading <c>?</c> marks the dependency optional, e.g. <c>?sample.onnx@2.0.0</c>. Optional only
+    /// weakens what a <em>missing</em> provider means; a present one is a real edge.
+    /// </para>
     /// </summary>
     private static IReadOnlyList<PluginDependency> ParseDependencies(string? value)
     {
@@ -78,23 +83,44 @@ internal static class PluginMetadataReader
             return [];
 
         var dependencies = new List<PluginDependency>();
-        foreach (var entry in value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var raw in value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
+            var entry = raw;
+            var optional = entry.StartsWith('?');
+            if (optional)
+                entry = entry[1..].TrimStart();
+
+            if (entry.Length == 0)
+                continue;
+
             var separator = entry.IndexOf('@');
             if (separator < 0)
             {
-                dependencies.Add(new PluginDependency(entry));
+                dependencies.Add(new PluginDependency(entry, Optional: optional));
                 continue;
             }
 
             var id = entry[..separator].Trim();
             var version = entry[(separator + 1)..].Trim();
             if (id.Length > 0)
-                dependencies.Add(new PluginDependency(id, version.Length == 0 ? null : version));
+            {
+                dependencies.Add(new PluginDependency(
+                    id,
+                    version.Length == 0 ? null : version,
+                    optional));
+            }
         }
 
         return dependencies;
     }
+
+    /// <summary>Parses a semicolon-separated list of assembly simple names.</summary>
+    private static IReadOnlyList<string> ParseNames(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? []
+            : [.. value
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)];
 
     private static bool IsAssemblyMetadataAttribute(MetadataReader reader, CustomAttribute attribute)
     {
@@ -149,6 +175,8 @@ internal sealed class PluginMetadata
     public required PluginLifetime Lifetime { get; init; }
 
     public required IReadOnlyList<PluginDependency> Dependencies { get; init; }
+
+    public IReadOnlyList<string> Contracts { get; init; } = [];
 
     public required string AssemblyPath { get; init; }
 }

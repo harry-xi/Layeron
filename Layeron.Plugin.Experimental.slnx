@@ -6,6 +6,9 @@
   <Project Path="Layeron.Plugin.Experimental.Sample.Top/Layeron.Plugin.Experimental.Sample.Top.csproj" />
   <Project Path="Layeron.Plugin.Experimental.Sample.Loader/Layeron.Plugin.Experimental.Sample.Loader.csproj" />
   <Project Path="Layeron.Plugin.Experimental.Sample.Points/Layeron.Plugin.Experimental.Sample.Points.csproj" />
+  <Project Path="Layeron.Plugin.Experimental.Sample.Metrics.Api/Layeron.Plugin.Experimental.Sample.Metrics.Api.csproj" />
+  <Project Path="Layeron.Plugin.Experimental.Sample.Metrics.Hub/Layeron.Plugin.Experimental.Sample.Metrics.Hub.csproj" />
+  <Project Path="Layeron.Plugin.Experimental.Sample.Metrics.Reader/Layeron.Plugin.Experimental.Sample.Metrics.Reader.csproj" />
   <Project Path="Layeron.Plugin.Experimental.Sample.BadLoader/Layeron.Plugin.Experimental.Sample.BadLoader.csproj" />
   <Project Path="Layeron.Plugin.Experimental.Sample.AppChildLoader/Layeron.Plugin.Experimental.Sample.AppChildLoader.csproj" />
 </Solution>

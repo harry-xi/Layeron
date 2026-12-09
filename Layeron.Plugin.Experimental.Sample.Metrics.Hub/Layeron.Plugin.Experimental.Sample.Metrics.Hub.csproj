@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Layeron.Plugin.Experimental.Sample.Metrics.Hub</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compile against the host contract; the host's copy is used at runtime. -->
+    <ProjectReference Include="..\Layeron.Plugin.Experimental\Layeron.Plugin.Experimental.csproj" Private="false" />
+    <!-- The contract this plugin publishes. Not copied: the group context owns the runtime copy. -->
+    <ProjectReference Include="..\Layeron.Plugin.Experimental.Sample.Metrics.Api\Layeron.Plugin.Experimental.Sample.Metrics.Api.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="LayeronExperimentalPluginId" Value="sample.metrics" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginName" Value="Sample Metrics Hub" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginVersion" Value="1.0.0" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginDescription" Value="Reloadable sample that publishes the metrics contract." />
+    <AssemblyMetadata Include="LayeronExperimentalPluginApiVersion" Value="1.0" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginLifetime" Value="reloadable" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginContracts" Value="Layeron.Plugin.Experimental.Sample.Metrics.Api" />
+  </ItemGroup>
+
+</Project>

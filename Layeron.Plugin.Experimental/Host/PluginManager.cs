@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.Loader;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
@@ -13,9 +14,8 @@ public sealed class PluginManagerOptions
     public bool VerifyUnload { get; set; } = true;
 
     /// <summary>
-    /// Folder holding plugin-to-plugin contract assemblies. It is loaded into one non-collectible
-    /// context and every plugin resolves those names from it, which is what makes a contract type
-    /// identical for the publishing and consuming plugins.
+    /// Folder holding plugin-published contract assemblies. Contracts are grouped, and each group is
+    /// owned by one collectible load context, so a contract can be replaced by rebuilding its group.
     /// </summary>
     public string SharedPluginDirectory { get; set; } = Path.Combine(
         AppContext.BaseDirectory,
@@ -23,35 +23,50 @@ public sealed class PluginManagerOptions
 }
 
 /// <summary>
-/// Owns discovery results, the dependency graph, plugin activation and the host lifecycle.
+/// Owns discovery results, the dependency graph, plugin activation, contract groups and the host
+/// lifecycle.
 /// <para>
-/// The manager has one rule that explains most of its behaviour: a plugin is only ever activated
-/// after every dependency is already loaded. Ordering, cascade unload, reload and application
-/// shutdown all fall out of that invariant rather than being separate special cases.
+/// Two invariants explain most of the behaviour:
 /// </para>
+/// <list type="number">
+/// <item>A plugin is only ever activated after every present dependency is already loaded.
+/// Ordering, cascade unload, reload and application shutdown all fall out of that.</item>
+/// <item>A contract is owned by the plugin that publishes it, so a contract update is the same event
+/// as a hot update of its publisher. Rebuilding a contract group therefore reloads the whole
+/// dependency chain that shares the contract, rather than patching a type identity in place.</item>
+/// </list>
 /// </summary>
 public sealed class PluginManager : IDisposable
 {
     private readonly Dictionary<string, PluginDescriptor> _candidates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PluginRuntime> _active = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SourceRegistration> _sources = new(StringComparer.Ordinal);
+
+    /// <summary>Live contract context per publishing plugin; a plugin that publishes nothing has none.</summary>
+    private readonly Dictionary<string, RootContractContext> _rootContexts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PluginContractContext> _pluginContexts = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, IReadOnlyList<string>> _references = new(StringComparer.Ordinal);
     private readonly HashSet<string> _processedDescriptors = new(StringComparer.Ordinal);
     private readonly List<PendingUnload> _pendingUnload = [];
     private readonly Lock _gate = new();
-    private readonly PluginSharedAssemblies _shared;
+    private readonly ContractCatalog _contracts;
 
     private long _sequence;
     private bool _initialized;
     private bool _shutdown;
+    private bool _contractRootsFrozen;
+    private List<string> _contractRoots = [];
 
     public PluginManager(IPluginHostServices services, PluginManagerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         Services = services;
         Options = options ?? new PluginManagerOptions();
-        _shared = new PluginSharedAssemblies(
-            Options.SharedPluginDirectory,
+        _contracts = new ContractCatalog(
+            () => Options.SharedPluginDirectory,
             message => Services.Log.Warn(message));
+        _contracts.Refresh();
     }
 
     public IPluginHostServices Services { get; }
@@ -104,13 +119,105 @@ public sealed class PluginManager : IDisposable
         }
     }
 
-    /// <summary>Simple names of the contract assemblies currently deployed in the shared context.</summary>
-    public IReadOnlyCollection<string> SharedContractNames => _shared.Names;
+    /// <summary>Simple names of the deployed contract assemblies.</summary>
+    public IReadOnlyCollection<string> SharedContractNames => _contracts.Names;
+
+    /// <summary>
+    /// Every live contract context, split by kind. A root context belongs to an application-lifetime
+    /// publisher and is fixed for the process; a plugin context belongs to a reloadable publisher and
+    /// is replaced whenever that publisher's subtree is rebuilt.
+    /// </summary>
+    public IReadOnlyList<ContractContextInfo> ContractContexts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var roots = _rootContexts.Values
+                    .OrderBy(context => context.OwnerPluginId, StringComparer.Ordinal)
+                    .Select(context => new ContractContextInfo(
+                        context.OwnerPluginId,
+                        [.. context.Names.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)],
+                        IsRoot: true));
+
+                var plugins = _pluginContexts.Values
+                    .OrderBy(context => context.OwnerPluginId, StringComparer.Ordinal)
+                    .Select(context => new ContractContextInfo(
+                        context.OwnerPluginId,
+                        [.. context.Names.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)],
+                        IsRoot: false));
+
+                return [.. roots, .. plugins];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Application-lifetime plugins: the immutable root of the contract tree. Their contract contexts
+    /// are non-collectible, so every reloadable subtree below them can be rebuilt while the root's
+    /// type identities stay fixed.
+    /// </summary>
+    public IReadOnlyList<string> ContractRoots
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _contractRoots];
+            }
+        }
+    }
+
+    /// <summary>
+    /// True once the application-lifetime plugins have finished loading and the contract roots have
+    /// been sealed. From then on the root set can never change - which is why an application plugin is
+    /// not allowed to depend on a reloadable contract.
+    /// </summary>
+    public bool ContractRootsFrozen
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _contractRootsFrozen;
+            }
+        }
+    }
 
     public ExtensionPoint<T>? GetPoint<T>(string? key = null) => Points.GetPoint<T>(key);
 
     /// <summary>Non-generic lookup for host code that must not reference a plugin contract.</summary>
     public IExtensionPoint? GetPoint(string id) => Points.GetPoint(id);
+
+    /// <summary>
+    /// Describes a plugin by id if it is loaded and, when <paramref name="requestedBy"/> is given,
+    /// declares it as a dependency (required or optional). This is how a plugin probes an optional
+    /// dependency without inventing a contract type for the probe itself.
+    /// </summary>
+    public PluginDescriptor? Describe(string pluginId, string? requestedBy = null)
+    {
+        lock (_gate)
+        {
+            if (!_active.TryGetValue(pluginId, out var runtime))
+                return null;
+
+            if (requestedBy is not null)
+            {
+                var declared = _active.TryGetValue(requestedBy, out var requester)
+                    ? requester.Descriptor
+                    : _candidates.GetValueOrDefault(requestedBy);
+
+                if (declared is null ||
+                    !declared.Dependencies.Any(dependency =>
+                        string.Equals(dependency.Id, pluginId, StringComparison.Ordinal)))
+                {
+                    return null;
+                }
+            }
+
+            return runtime.Descriptor;
+        }
+    }
 
     // -----------------------------------------------------------------------
     //  Discovery
@@ -173,8 +280,14 @@ public sealed class PluginManager : IDisposable
             ApiVersion = metadata.ApiVersion,
             Lifetime = metadata.Lifetime,
             Dependencies = metadata.Dependencies,
+            Contracts = metadata.Contracts,
             AssemblyPath = assemblyPath
         };
+
+        lock (_gate)
+        {
+            _references[descriptor.Id] = AssemblyReferenceReader.TryRead(assemblyPath);
+        }
 
         return Add(descriptor) ? descriptor.WithDefaults(null) : null;
     }
@@ -495,6 +608,289 @@ public sealed class PluginManager : IDisposable
             $"host provides {PluginApi.Version}.");
         return false;
     }
+    // -----------------------------------------------------------------------
+    //  Contract ownership and contexts
+    // -----------------------------------------------------------------------
+
+    /// <summary>All known plugins, active or pending, in a stable order. Callers may hold the gate.</summary>
+    private List<PluginDescriptor> KnownDescriptors() =>
+    [
+        .. _active.Values
+            .OrderBy(plugin => plugin.ActivationOrder)
+            .Select(plugin => plugin.Descriptor),
+        .. _candidates.Values.OrderBy(descriptor => descriptor.Id, StringComparer.Ordinal)
+    ];
+
+    private ContractOwnership PlanOwnership()
+    {
+        lock (_gate)
+        {
+            return ContractOwnership.Plan(KnownDescriptors(), _contracts, _references);
+        }
+    }
+
+    /// <summary>
+    /// The contract context a plugin owns, by lifetime. An application-lifetime plugin's context is a
+    /// <see cref="RootContractContext"/>, which is a different type on purpose: nothing in the manager
+    /// can unload or replace it.
+    /// </summary>
+    private ContractContext? AcquireContractContext(PluginDescriptor descriptor) =>
+        descriptor.Lifetime == PluginLifetime.Application
+            ? AcquireRootContext(descriptor)
+            : AcquirePluginContractContext(descriptor);
+
+    private RootContractContext? AcquireRootContext(PluginDescriptor descriptor)
+    {
+        if (descriptor.Contracts.Count == 0)
+            return null;
+
+        lock (_gate)
+        {
+            if (_rootContexts.TryGetValue(descriptor.Id, out var existing))
+                return existing;
+
+            if (_contractRootsFrozen)
+            {
+                // Late application plugins are rejected before activation; this is a guard, not a
+                // policy branch. A new root would invalidate every subtree already built on it.
+                throw new InvalidOperationException(
+                    $"Plugin '{descriptor.Id}' would become a contract root after the root was frozen.");
+            }
+
+            if (!TryCollectContractFiles(descriptor, out var files))
+                return null;
+
+            var context = new RootContractContext(
+                descriptor.Id,
+                files,
+                message => Services.Log.Warn(message));
+
+            _rootContexts[descriptor.Id] = context;
+
+            Services.Log.Debug(
+                $"Created root contract context '{descriptor.Id}' ({files.Count} contract(s)).");
+            return context;
+        }
+    }
+
+    private PluginContractContext? AcquirePluginContractContext(PluginDescriptor descriptor)
+    {
+        if (descriptor.Contracts.Count == 0)
+            return null;
+
+        lock (_gate)
+        {
+            if (_pluginContexts.TryGetValue(descriptor.Id, out var existing))
+                return existing;
+
+            if (!TryCollectContractFiles(descriptor, out var files))
+                return null;
+
+            var context = new PluginContractContext(
+                descriptor.Id,
+                files,
+                message => Services.Log.Warn(message));
+
+            _pluginContexts[descriptor.Id] = context;
+
+            Services.Log.Debug(
+                $"Created plugin contract context '{descriptor.Id}' ({files.Count} contract(s)).");
+            return context;
+        }
+    }
+
+    private bool TryCollectContractFiles(
+        PluginDescriptor descriptor,
+        out List<KeyValuePair<string, string>> files)
+    {
+        files = [];
+        foreach (var name in descriptor.Contracts)
+        {
+            if (_contracts.TryGet(name, out var contract))
+                files.Add(new KeyValuePair<string, string>(name, contract.Path));
+        }
+
+        if (files.Count > 0)
+            return true;
+
+        Services.Log.Warn(
+            $"Plugin '{descriptor.Id}' publishes {descriptor.Contracts.Count} contract(s) " +
+            "but none is deployed; its consumers will fail to resolve them.");
+        return false;
+    }
+
+    /// <summary>
+    /// The contract contexts a plugin resolves through, in order: its own, then each ancestor's
+    /// dependency-first. <paramref name="universe"/> is every descriptor that may take part in this
+    /// activation, because a plugin being (re)activated is not in the active set yet.
+    /// </summary>
+    private List<ContractContext> ResolveContractChain(
+        PluginDescriptor descriptor,
+        ContractContext? own,
+        IReadOnlyDictionary<string, PluginDescriptor> universe)
+    {
+        var chain = new List<ContractContext>();
+        if (own is not null)
+            chain.Add(own);
+
+        foreach (var ancestor in ContractOwnership.AncestorPlugins(descriptor.Id, universe))
+        {
+            lock (_gate)
+            {
+                if (_rootContexts.TryGetValue(ancestor, out var root))
+                {
+                    chain.Add(root);
+                    continue;
+                }
+
+                if (_pluginContexts.TryGetValue(ancestor, out var plugin))
+                    chain.Add(plugin);
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>
+    /// Unloads the context a reloadable publisher owns; its consumers are already gone by then.
+    /// <para>
+    /// There is deliberately no counterpart for a root: a root context is not collectible, is not in
+    /// any release path, and can only disappear when the process does.
+    /// </para>
+    /// </summary>
+    private void ReleasePluginContractContext(string pluginId)
+    {
+        PluginContractContext? context;
+
+        lock (_gate)
+        {
+            if (!_pluginContexts.Remove(pluginId, out context))
+                return;
+        }
+
+        context.Unload();
+
+        if (Options.VerifyUnload)
+        {
+            lock (_gate)
+            {
+                _pendingUnload.Add(new PendingUnload(
+                    $"contracts of '{pluginId}'",
+                    new WeakReference(context)));
+            }
+        }
+
+        Services.Log.Debug($"Unloaded contract context '{pluginId}'; its next activation reads from disk.");
+    }
+
+    /// <summary>
+    /// Seals the root of the contract tree once every application-lifetime plugin is loaded.
+    /// <para>
+    /// The root is the host itself plus the application plugins. Their contexts are non-collectible,
+    /// so the type identities at the root are fixed for the process: a reloadable subtree can be torn
+    /// down and rebuilt underneath it without the root ever changing. This is the structural reason an
+    /// application plugin may not reference a contract published by a reloadable plugin.
+    /// </para>
+    /// </summary>
+    private void FreezeContractRoots(IReadOnlyCollection<PluginDescriptor> applicationCandidates)
+    {
+        var roots = new List<string> { "host" };
+
+        lock (_gate)
+        {
+            roots.AddRange(_active.Values
+                .Where(plugin => plugin.Lifetime == PluginLifetime.Application)
+                .OrderBy(plugin => plugin.ActivationOrder)
+                .Select(plugin => plugin.Id));
+
+            _contractRoots = roots;
+            _contractRootsFrozen = true;
+        }
+
+        Services.Log.Info($"Contract roots frozen: {string.Join(", ", roots)}.");
+
+        // An application candidate that failed to load leaves a hole in the root. Report it plainly:
+        // the tree below it will keep working, but nothing may later take its place.
+        foreach (var candidate in applicationCandidates)
+        {
+            if (!IsLoaded(candidate.Id))
+            {
+                Services.Log.Warn(
+                    $"Application plugin '{candidate.Id}' failed, so it is not part of the frozen contract root.");
+            }
+        }
+    }
+
+    /// <summary>Rescans the deployment folder and returns the contracts whose identity changed.</summary>
+    public IReadOnlyCollection<string> RefreshContracts() => _contracts.Refresh();
+
+    /// <summary>
+    /// Applies changed contracts to the reloadable part of the tree: each changed contract's publisher
+    /// is reloaded, which brings its whole dependent subtree back.
+    /// <para>
+    /// Changes to a root contract are reported but never acted on. That is not a refused operation -
+    /// a root has no update operation at all; the only way to change it is to restart the host.
+    /// </para>
+    /// </summary>
+    public ContractUpdateReport ReloadChangedContracts()
+    {
+        ThrowIfShutdown();
+
+        var changed = _contracts.Refresh();
+        if (changed.Count == 0)
+            return new ContractUpdateReport([], [], [], [], []);
+
+        var ownership = PlanOwnership();
+        var rootChanged = new List<string>();
+        var unpublished = new List<string>();
+        var owners = new List<string>();
+
+        foreach (var contract in changed)
+        {
+            var owner = ownership.OwnerOf(contract);
+
+            if (owner is null)
+            {
+                unpublished.Add(contract);
+                Services.Log.Warn(
+                    $"Deployed contract '{contract}' changed but is not published by any known plugin.");
+                continue;
+            }
+
+            var descriptor = Describe(owner);
+            if (descriptor is null)
+            {
+                Services.Log.Debug(
+                    $"Contract '{contract}' changed, but its publisher '{owner}' is not active; " +
+                    "the next activation will read the new deployment.");
+                continue;
+            }
+
+            if (descriptor.Lifetime == PluginLifetime.Application)
+            {
+                rootChanged.Add(contract);
+                Services.Log.Warn(
+                    $"Contract '{contract}' belongs to the frozen root (publisher '{owner}'). " +
+                    "A root contract can only be changed by restarting the host.");
+                continue;
+            }
+
+            owners.Add(owner);
+        }
+
+        owners = [.. owners.Distinct(StringComparer.Ordinal)];
+        var failures = new List<PluginFailure>();
+
+        if (owners.Count > 0)
+            failures.AddRange(ReloadSet(owners, $"contract update of {string.Join(", ", owners)}").Failed);
+
+        Services.Log.Info(
+            $"Contract refresh: {changed.Count} contract(s) changed, " +
+            $"{owners.Count} publisher(s) reloaded, {rootChanged.Count} in the frozen root, " +
+            $"{failures.Count} failure(s).");
+
+        return new ContractUpdateReport([.. changed], owners, rootChanged, unpublished, failures);
+    }
 
     // -----------------------------------------------------------------------
     //  Loading
@@ -531,10 +927,15 @@ public sealed class PluginManager : IDisposable
         if (!_initialized)
         {
             LoadApplicationPlugins(application, candidates, loaded, failures);
+
             lock (_gate)
             {
                 _initialized = true;
             }
+
+            // The application phase is over: seal the root of the contract tree so that no reloadable
+            // subtree can ever replace a contract an application plugin resolves.
+            FreezeContractRoots(application);
         }
         else
         {
@@ -563,10 +964,32 @@ public sealed class PluginManager : IDisposable
 
         LoadReloadablePlugins(regular, loaded, failures);
 
+        ReportOwnershipFailures(failures);
+
         if (loaded.Count > 0)
             RaiseChanged();
 
         return new LoadReport(loaded, failures);
+    }
+
+    /// <summary>
+    /// Reports ownership problems that are not tied to any single activation, so they stay visible
+    /// even when the affected plugins are already active and will not activate again this pass.
+    /// </summary>
+    private void ReportOwnershipFailures(List<PluginFailure> failures)
+    {
+        foreach (var failure in PlanOwnership().Failures)
+        {
+            if (failures.Any(existing =>
+                    string.Equals(existing.PluginId, failure.PluginId, StringComparison.Ordinal) &&
+                    string.Equals(existing.Reason, failure.Reason, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            failures.Add(failure);
+            Services.Log.Warn(failure.Reason);
+        }
     }
 
     private void LoadApplicationPlugins(
@@ -589,6 +1012,12 @@ public sealed class PluginManager : IDisposable
 
         failures.AddRange(plan.Failures);
 
+        // Ownership has to be resolved before the first activation: a contract type identity is
+        // created once and cannot be corrected afterwards.
+        var ownership = PlanOwnership();
+        failures.AddRange(ownership.Failures.Where(failure =>
+            byId.ContainsKey(failure.PluginId)));
+
         var enabled = new List<PluginRuntime>();
         foreach (var descriptor in plan.Order)
         {
@@ -598,7 +1027,7 @@ public sealed class PluginManager : IDisposable
                 continue;
             }
 
-            var plugin = Activate(byId[descriptor.Id], application: true, out var error);
+            var plugin = Activate(byId[descriptor.Id], application: true, SnapshotAvailable(allCandidates), out var error);
             if (plugin is null)
             {
                 failures.Add(new PluginFailure(descriptor.Id, error ?? "Activation failed."));
@@ -646,6 +1075,10 @@ public sealed class PluginManager : IDisposable
 
         failures.AddRange(plan.Failures);
 
+        var ownership = PlanOwnership();
+        failures.AddRange(ownership.Failures.Where(failure =>
+            byId.ContainsKey(failure.PluginId)));
+
         foreach (var descriptor in plan.Order)
         {
             if (CheckDependencies(descriptor) is { } problem)
@@ -654,7 +1087,7 @@ public sealed class PluginManager : IDisposable
                 continue;
             }
 
-            var plugin = Activate(byId[descriptor.Id], application: false, out var error);
+            var plugin = Activate(byId[descriptor.Id], application: false, SnapshotAvailable(candidates), out var error);
             if (plugin is null)
             {
                 failures.Add(new PluginFailure(descriptor.Id, error ?? "Activation failed."));
@@ -689,7 +1122,14 @@ public sealed class PluginManager : IDisposable
             foreach (var dependency in descriptor.Dependencies)
             {
                 if (!_active.TryGetValue(dependency.Id, out var provider))
+                {
+                    // An optional dependency is a probe: absent is a valid state, and the plugin is
+                    // expected to check Describe/GetDependency at activation time.
+                    if (dependency.Optional)
+                        continue;
+
                     return $"Dependency '{dependency.Id}' is not loaded; it failed or was unloaded.";
+                }
 
                 if (descriptor.Lifetime == PluginLifetime.Application &&
                     provider.Lifetime != PluginLifetime.Application)
@@ -707,11 +1147,16 @@ public sealed class PluginManager : IDisposable
         return null;
     }
 
-    private PluginRuntime? Activate(PluginDescriptor descriptor, bool application, out string? error)
+    private PluginRuntime? Activate(
+        PluginDescriptor descriptor,
+        bool application,
+        IReadOnlyDictionary<string, PluginDescriptor> universe,
+        out string? error)
     {
         error = null;
         PluginContext? context = null;
         PluginLoadContext? loadContext = null;
+        ContractContext? ownContracts = null;
 
         try
         {
@@ -725,7 +1170,10 @@ public sealed class PluginManager : IDisposable
             // parameter handed to a separate activation method.
             context = new PluginContext(descriptor, this, Services);
 
-            var instance = CreateInstance(descriptor, context, ref loadContext);
+            if (descriptor.Factory is null)
+                ownContracts = AcquireContractContext(descriptor);
+
+            var instance = CreateInstance(descriptor, context, ownContracts, universe, ref loadContext);
 
             if (application && instance is not IApplicationPlugin)
             {
@@ -756,13 +1204,19 @@ public sealed class PluginManager : IDisposable
             var via = descriptor.FromLoader
                 ? $" via source '{descriptor.SourceId}'"
                 : string.Empty;
-            Services.Log.Info($"Loaded plugin '{descriptor.Id}' ({descriptor.Lifetime}){via}.");
+            var contractVia = ownContracts is null
+                ? string.Empty
+                : $", publishes {ownContracts.Names.Count} contract(s)" +
+                  (ownContracts is RootContractContext ? " (root)" : string.Empty);
+
+            Services.Log.Info($"Loaded plugin '{descriptor.Id}' ({descriptor.Lifetime}){via}{contractVia}.");
             return loaded;
         }
         catch (Exception ex)
         {
             context?.Dispose();
             loadContext?.Unload();
+            ReleasePluginContractContext(descriptor.Id);
             error = ex.Message;
             Services.Log.Error($"Failed to load plugin '{descriptor.Id}': {ex.Message}", ex);
             return null;
@@ -772,6 +1226,8 @@ public sealed class PluginManager : IDisposable
     private IPlugin CreateInstance(
         PluginDescriptor descriptor,
         IPluginContext context,
+        ContractContext? ownContracts,
+        IReadOnlyDictionary<string, PluginDescriptor> universe,
         ref PluginLoadContext? loadContext)
     {
         if (descriptor.Factory is { } factory)
@@ -780,7 +1236,7 @@ public sealed class PluginManager : IDisposable
         var path = descriptor.AssemblyPath
             ?? throw new InvalidOperationException("Descriptor has neither a factory nor an assembly path.");
 
-        loadContext = new PluginLoadContext(path, _shared);
+        loadContext = new PluginLoadContext(path, ResolveContractChain(descriptor, ownContracts, universe));
         var assembly = loadContext.LoadFromAssemblyPath(path);
         var entry = FindEntryType(assembly)
             ?? throw new InvalidOperationException(
@@ -891,35 +1347,81 @@ public sealed class PluginManager : IDisposable
     }
 
     /// <summary>
-    /// Hot reloads a plugin and its reloadable dependents. The whole dependent subtree is unloaded
-    /// first and then activated again from its descriptors, so no plugin ever observes a stale
-    /// dependency instance.
+    /// Hot reloads a plugin and its reloadable dependents.
+    /// <para>
+    /// The unit is the plugin's own subtree: it leaves together with everything that depends on it,
+    /// while its ancestors stay activated. That is what lets a plugin republish its contracts without
+    /// disturbing the contract identities its dependencies established.
+    /// </para>
     /// </summary>
     public bool Reload(string pluginId)
     {
         ThrowIfShutdown();
 
+        lock (_gate)
+        {
+            if (_active.TryGetValue(pluginId, out var target) &&
+                target.Lifetime == PluginLifetime.Application)
+            {
+                Services.Log.Warn($"Plugin '{pluginId}' is application-lifetime and cannot be reloaded.");
+                return false;
+            }
+        }
+
+        // Reloading a plugin republishes its contracts, so the deployment folder is rescanned first:
+        // the new context is created from whatever is deployed now.
+        _contracts.Refresh();
+
+        var report = ReloadSet([pluginId], $"reload of '{pluginId}'");
+        return report.Loaded.Contains(pluginId);
+    }
+
+    /// <summary>
+    /// Unloads every plugin in the subtree of <paramref name="pluginIds"/> (the targets plus their
+    /// dependents) and activates the same descriptors again.
+    /// <para>
+    /// A target's contract context is dropped with it and recreated on activation, so a redeployed
+    /// contract takes effect for the whole subtree. Ancestors are never touched, because a plugin
+    /// only publishes its own contracts.
+    /// </para>
+    /// </summary>
+    private LoadReport ReloadSet(IReadOnlyCollection<string> pluginIds, string reason)
+    {
         List<PluginRuntime> doomed;
         List<PluginDescriptor> candidates;
 
         lock (_gate)
         {
-            if (!_active.TryGetValue(pluginId, out var target))
-                return false;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
 
-            if (target.Lifetime == PluginLifetime.Application)
+            foreach (var pluginId in pluginIds)
             {
-                Services.Log.Warn($"Plugin '{pluginId}' is application-lifetime and cannot be reloaded.");
-                return false;
+                if (!_active.ContainsKey(pluginId))
+                {
+                    Services.Log.Debug(
+                        $"'{pluginId}' is not active; a later LoadAll will activate it from the current deployment.");
+                    continue;
+                }
+
+                foreach (var runtime in DependentsClosure(pluginId))
+                    ids.Add(runtime.Id);
             }
 
-            doomed = DependentsClosure(pluginId);
+            if (ids.Count == 0)
+                return new LoadReport([], []);
+
+            doomed = [.. ids
+                .Select(id => _active[id])
+                .OrderByDescending(plugin => plugin.ActivationOrder)];
+
             if (doomed.FirstOrDefault(plugin => plugin.Lifetime == PluginLifetime.Application) is { } blocked)
             {
-                Services.Log.Warn(
-                    $"Cannot reload '{pluginId}': application-lifetime plugin '{blocked.Id}' " +
-                    "is the target or depends on it.");
-                return false;
+                var failure = new PluginFailure(
+                    blocked.Id,
+                    $"Cannot reload because application-lifetime plugin '{blocked.Id}' is the target " +
+                    "or depends on it.");
+                Services.Log.Warn(failure.Reason);
+                return new LoadReport([], [failure]);
             }
 
             // Ascending activation order is dependency-first; activation uses this order.
@@ -928,7 +1430,7 @@ public sealed class PluginManager : IDisposable
                 .Select(plugin => plugin.Descriptor)];
         }
 
-        UnloadPlugins(doomed, $"reload of '{pluginId}'");
+        UnloadPlugins(doomed, reason);
 
         var loaded = new List<string>();
         var failures = new List<PluginFailure>();
@@ -936,11 +1438,6 @@ public sealed class PluginManager : IDisposable
 
         foreach (var failure in failures)
             Services.Log.Warn($"Reload of '{failure.PluginId}' failed: {failure.Reason}");
-
-        if (!loaded.Contains(pluginId))
-        {
-            Services.Log.Warn($"Reload of '{pluginId}' failed; it remains pending for a later LoadAll.");
-        }
 
         // Keep every descriptor that could not be reactivated, so a later LoadAll can retry after
         // the underlying problem (a missing assembly, for example) has been fixed.
@@ -956,7 +1453,7 @@ public sealed class PluginManager : IDisposable
         if (loaded.Count > 0)
             RaiseChanged();
 
-        return loaded.Contains(pluginId);
+        return new LoadReport(loaded, failures);
     }
 
     /// <summary>
@@ -1017,8 +1514,43 @@ public sealed class PluginManager : IDisposable
 
             foreach (var plugin in application)
                 Services.Log.Info($"Unloaded plugin '{plugin.Id}' (shutdown).");
+        }
 
-            RaiseChanged();
+        ReleaseRemainingContractContexts();
+        RaiseChanged();
+    }
+
+    /// <summary>
+    /// Drops the collectible contract contexts that survived their publisher at shutdown.
+    /// <para>
+    /// Root contexts are not collectible and are simply forgotten: they are the root of the tree, so
+    /// there is no unload step for them - the process is what ends them.
+    /// </para>
+    /// </summary>
+    private void ReleaseRemainingContractContexts()
+    {
+        List<KeyValuePair<string, PluginContractContext>> owners;
+        lock (_gate)
+        {
+            owners = [.. _pluginContexts];
+            _pluginContexts.Clear();
+            _rootContexts.Clear();
+        }
+
+        foreach (var (pluginId, context) in owners)
+        {
+            Services.Log.Debug($"Releasing contract context '{pluginId}' at shutdown.");
+            context.Unload();
+
+            if (Options.VerifyUnload)
+            {
+                lock (_gate)
+                {
+                    _pendingUnload.Add(new PendingUnload(
+                        $"contracts of '{pluginId}'",
+                        new WeakReference(context)));
+                }
+            }
         }
     }
 
@@ -1101,18 +1633,22 @@ public sealed class PluginManager : IDisposable
     {
         plugin.Context.Dispose();
 
-        if (plugin.LoadContext is null)
-            return;
-
-        plugin.LoadContext.Unload();
-
-        if (Options.VerifyUnload)
+        if (plugin.LoadContext is not null)
         {
-            lock (_gate)
+            plugin.LoadContext.Unload();
+
+            if (Options.VerifyUnload)
             {
-                _pendingUnload.Add(new PendingUnload(plugin.Id, new WeakReference(plugin.LoadContext)));
+                lock (_gate)
+                {
+                    _pendingUnload.Add(new PendingUnload(
+                        plugin.Id,
+                        new WeakReference(plugin.LoadContext)));
+                }
             }
         }
+
+        ReleasePluginContractContext(plugin.Id);
     }
 
     private sealed record PendingUnload(string Id, WeakReference ContextReference);
@@ -1135,25 +1671,27 @@ public sealed class PluginManager : IDisposable
         if (pending.Count == 0)
             return [];
 
-        for (var i = 0; i < 3; i++)
+        // A contract context can only become unreachable after the plugin contexts that resolved
+        // types from it are gone, and those are collected in an earlier pass. Retry a few times so
+        // that "leaked" means genuinely rooted rather than "collected one cycle later".
+        var alive = new List<PendingUnload>(pending);
+        for (var round = 0; round < 5 && alive.Count > 0; round++)
         {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            alive.RemoveAll(entry => !entry.ContextReference.IsAlive);
         }
 
         var leaked = new List<string>();
-        foreach (var entry in pending)
+        foreach (var entry in alive)
         {
-            if (entry.ContextReference.IsAlive)
-            {
-                leaked.Add(entry.Id);
-                Services.Log.Warn(
-                    $"Plugin '{entry.Id}' load context is still alive after unload; it holds a leaked reference.");
-            }
-            else
-            {
-                Services.Log.Debug($"Plugin '{entry.Id}' load context collected.");
-            }
+            leaked.Add(entry.Id);
+            Services.Log.Warn(
+                $"'{entry.Id}' load context is still alive after unload; it holds a leaked reference.");
         }
 
         return leaked;
@@ -1198,4 +1736,3 @@ public sealed class PluginManager : IDisposable
         public IPluginLog Log { get; } = log;
     }
 }
-
