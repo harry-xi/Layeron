@@ -47,6 +47,18 @@ Layeron.Plugin.Experimental.Demo/       可启动的演示宿主，也是控制�
 
 排序、失败传播、级联卸载、热重载、App 生命周期都从这一条推导出来，而不是各写一套特例。
 
+其余四条与它一起构成这套框架的可断言骨架：
+
+| # | 不变量 | 靠什么保证 |
+|---|---|---|
+| 1 | 依赖全部加载后才激活 | `DependencyResolver` 拓扑排序 + `CheckDependencies` |
+| 2 | 命名某个契约类型 ⇒ 它的发布者在你的祖先链上 | 强类型 + ALC 隔离 + 引用表审计（`ContractOwnership`） |
+| 3 | 点的生命周期 = 契约类型身份的生命周期 | 点只能由契约发布者创建 |
+| 4 | 注册只保证"提供了对象"，派生资源的创建/销毁是宿主的事 | 注册表不做额外承诺 |
+| 5 | 所有注册随 context 释放逆序回滚，没有需要记住的 shutdown 方法 | `PluginContext` 的单一 undo 列表 |
+
+第 2 条是这套系统里最强的一条：它不是约定，而是结构。程序集插件要写出 `ISampleObserver` 这个名字，引用表里就必然出现该契约程序集，`ContractOwnership.Plan` 就会要求它在发布者的下游；而 `ContractContext` 又会主动忽略宿主携带的同名程序集，所以不存在"私有副本"这个旁路。
+
 ## 概念边界
 
 | 概念 | 角色 |
@@ -58,6 +70,23 @@ Layeron.Plugin.Experimental.Demo/       可启动的演示宿主，也是控制�
 | `PluginManager.Plugins` | 当前活动插件的 `PluginDescriptor`，按激活顺序排列 |
 
 旧的 `LoadedPlugin` 名字没有保留。它把“运行时记录”和“公开插件视图”混在了一起；现在 `PluginRuntime` 只留在 `Host` 内部，持有实例、context、ALC 等可变对象，公开表面仍然是描述符。
+
+完整清单见文末的「宿主 API」。
+
+## 一次加载发生了什么
+
+```
+目录扫描（读 PE 元数据，不执行代码）
+  → 候选集：完整依赖图，此时没有任何插件被激活
+  → DependencyResolver：拓扑排序 / 缺依赖 / 环 / 版本 / App→可重载 违规
+  → ContractOwnership：谁能发布哪个契约、引用是否可达其发布者
+  → 逐个激活：每插件一个 collectible ALC，契约沿祖先链解析
+  → Changed 事件：活动插件集合发生变化
+```
+
+`AddAssembly` 同时读两样元数据：插件元数据（`LayeronExperimentalPlugin*`）和**程序集引用表**。后者在运行任何代码之前就能回答“这个插件引用了哪些已部署契约”，是契约归属检查的输入——这也是为什么“把整个发现结果先加进候选集、再统一加载”是必需的：解析器必须在激活第一个插件之前看到完整的图。
+
+引用图不健全的插件会被报告并**跳过激活**，而不是先报错再跑一次。
 
 ## 上下文注入
 
@@ -304,7 +333,7 @@ sample.app:transcript:5
 ```
 
 ```
-Layeron.Plugin.Experimental/bin/Debug/net10.0/
+Layeron.Plugin.Experimental.Demo/bin/Debug/net10.0/
   plugins.shared/
     Layeron.Plugin.Experimental.Sample.Actions.Api.dll
     Layeron.Plugin.Experimental.Sample.Metrics.Api.dll
@@ -548,10 +577,47 @@ Shutdown:
 
 - `IPlugin.Activate()` 是推荐的注册入口，context 只从构造函数来；
 - 注册即副作用，context 释放时按**逆序**自动回滚；
-- `DefinePoint<T>` / `GetPoint<T>` / `Contribute<T>` 支持跨插件扩展点，点身份由契约类型和可选 key 自动派生；
+- `DefinePoint<T>` / `Contribute<T>` / `Provide<T>` 支持跨插件扩展点，点身份由契约类型和可选 key 自动派生，点归其契约发布者所有；
 - 程序集插件在独立的 collectible `AssemblyLoadContext` 中加载；
 - 插件发布的契约由发布者自己的上下文承载：App 插件发布的是非 collectible 的根上下文，可重载插件发布的是随其子树重建的 collectible 上下文；
 - 宿主已有程序集（包括 `IPlugin` 契约）始终从默认上下文解析，保证插件入口类型只有一份。
+
+## 写一个插件
+
+最小完整例子（真实样例见 `Sample.Feature`）：
+
+```csharp
+[Plugin("sample.feature")]
+public sealed class SampleFeaturePlugin : IPlugin
+{
+    private readonly IPluginContext _context;
+
+    public SampleFeaturePlugin(IPluginContext context) => _context = context;
+
+    public void Activate()
+    {
+        // 向契约发布者已定义的点贡献实现；点不存在时只有发布者能隐式创建
+        _context.Registry.Contribute<ISampleObserver>(new FeatureObserver(_context.PluginId));
+
+        // 插件自带视图：对象在自己的 ALC 里创建，宿主拥有它
+        _context.Registry.Contribute<IPluginView>(new FeatureView(_context.PluginId));
+
+        // 本地清理：随 context 释放自动执行，不需要 shutdown 方法
+        _context.Registry.Track(new ActionDisposable(() => Record("Dispose")));
+    }
+}
+```
+
+```xml
+<AssemblyMetadata Include="LayeronExperimentalPluginId" Value="sample.feature" />
+<AssemblyMetadata Include="LayeronExperimentalPluginName" Value="Sample Feature" />
+<AssemblyMetadata Include="LayeronExperimentalPluginVersion" Value="1.0.0" />
+<AssemblyMetadata Include="LayeronExperimentalPluginApiVersion" Value="1.0" />
+<AssemblyMetadata Include="LayeronExperimentalPluginLifetime" Value="reloadable" />
+<AssemblyMetadata Include="LayeronExperimentalPluginDependencies" Value="sample.app@1.0.0;?another.plugin@2.0.0" />
+```
+
+入口类的命名空间任意，宿主按元数据发现、按 `[Plugin]` 特性或 `IPlugin` 实现找到唯一入口类型，并要求它有一个公开的 `(IPluginContext)` 构造函数（无无参回退）。
 
 ## 程序集插件元数据
 
@@ -597,6 +663,49 @@ dotnet run --project Layeron.Plugin.Experimental.Demo --no-build
 13. 缺失依赖、环、版本不足、App→可重载依赖、启动后新增 App 插件等失败路径。
 
 全部通过时退出码为 `0`。
+
+## 宿主 API
+
+宿主只需引用库，不需要演示项目的任何东西：
+
+| 类型 | 作用 |
+|---|---|
+| `PluginManager` | 发现、排序、激活、卸载、重载、Shutdown |
+| `PluginManagerOptions` | `EnforceApiVersion` / `VerifyUnload` / `SharedPluginDirectory` |
+| `PointRegistry` | 扩展点表；宿主自己的点用 `Points.DefinePoint` |
+| `IPluginHostServices` | 宿主反向提供给插件的能力（日志 + `GetService<T>`） |
+| `PluginDescriptor` / `PluginDependency` / `PluginLifetime` | 插件的声明与公开描述 |
+| `LoadReport` / `ContractUpdateReport` / `PluginFailure` | 每次操作的结构化结果，`Success` 即“无失败” |
+| `IExtensionPoint` | 不引用契约程序集的非泛型视图（诊断 / UI） |
+| `ContractFileInfo` | 不加载程序集读 PE 元数据（契约变化检测用） |
+
+`PluginManager` 的公开面：
+
+| 成员 | 用途 |
+|---|---|
+| `Add` / `AddAssembly` / `LoadDirectory` / `LoadAll` | 候选与加载 |
+| `Plugins` / `LoadedIds` / `IsLoaded` / `Describe` | 活动插件视图 |
+| `Unload` / `Reload` / `ReloadSource` / `ReloadAllSources` | 卸载与热重载 |
+| `RefreshContracts` / `ReloadChangedContracts` / `ContractContexts` / `ContractRoots` / `ContractRootsFrozen` | 契约树与热更新 |
+| `SourceIds` | 已注册的插件源 |
+| `Points` / `GetPoint<T>` / `GetPoint(id)` / `PublisherOf` | 扩展点与归属查询 |
+| `Changed` | 活动集合变化事件（物化/刷新列表的时机） |
+| `Shutdown` / `Dispose` / `VerifyUnloaded` | 生命周期与泄漏检查 |
+
+插件插件只拿到两个接口：`IPluginContext`（`PluginId`、`Descriptor`、`Services`、`Registry`、`PluginDirectory`、`GetDependency`）和 `IPluginRegistry`（`DefinePoint` / `GetPoint` / `Contribute` / `Provide` / `TryGet` / `Require` / `Track` / `AddPluginSource`）。
+
+## 读取时机
+
+系统不承诺“任意时刻可读”，只定义四个合法窗口；API 的作用是让这些窗口内使用方便，而不是让其他位置也安全：
+
+| 窗口 | 谁在读 | 为什么有效 |
+|---|---|---|
+| 自己的 `Activate` / `OnLoad` 内 | 插件 | 声明的依赖已激活 |
+| `Changed` 之后 | 宿主 / App 插件 | 所有插件已进入活动集合 |
+| `Added` / `Removed` 回调内 | 任何订阅者 | 点自己维护集合一致性 |
+| 一次性 `Items` 快照 | 任何插件 | 只在本次回调内有效，跨时机持有要靠订阅 |
+
+一个结果：贡献者**可以缓存**拿到的实例。安全条件不是“不缓存”，而是“持有者的生命周期 ⊆ 被持有者的子树”，而这恰好等价于“声明了依赖”——级联卸载会先卸掉持有者。真正不安全的是“缓存不存在”（用本地默认实现兵分两路），所以需要的服务应当声明依赖，让缺失在激活期就失败，而 `T?` 的 null 分支在正常运行中不可达。
 
 ## 有意省略的部分
 
