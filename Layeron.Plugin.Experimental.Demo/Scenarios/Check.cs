@@ -82,6 +82,8 @@ internal static class SamplePaths
 
     public static string MetricsReaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.Metrics.Reader");
 
+    public static string RogueMetricsPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.Metrics.Rogue");
+
     public static string BadLoaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.BadLoader");
 
     public static string AppChildLoaderPlugin { get; } = PluginPath("Layeron.Plugin.Experimental.Sample.AppChildLoader");

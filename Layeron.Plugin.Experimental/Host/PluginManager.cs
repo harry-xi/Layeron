@@ -67,6 +67,10 @@ public sealed class PluginManager : IDisposable
             () => Options.SharedPluginDirectory,
             message => Services.Log.Warn(message));
         _contracts.Refresh();
+
+        // A point may only be created by the plugin that publishes its contract assembly, so the
+        // registry needs the same ownership answer the contract tree uses.
+        Points = new PointRegistry(PublisherOf);
     }
 
     public IPluginHostServices Services { get; }
@@ -74,7 +78,7 @@ public sealed class PluginManager : IDisposable
     public PluginManagerOptions Options { get; }
 
     /// <summary>Extension points visible to every plugin.</summary>
-    public PointRegistry Points { get; } = new();
+    public PointRegistry Points { get; }
 
     /// <summary>Raised when the active plugin set changes.</summary>
     public event Action? Changed;
@@ -188,6 +192,46 @@ public sealed class PluginManager : IDisposable
 
     /// <summary>Non-generic lookup for host code that must not reference a plugin contract.</summary>
     public IExtensionPoint? GetPoint(string id) => Points.GetPoint(id);
+
+    /// <summary>
+    /// The plugin that publishes the contract assembly a type comes from, or
+    /// <see cref="PluginDescriptor.HostSourceId"/> when the assembly is host-carried.
+    /// <para>
+    /// This is the answer the extension point registry uses to decide who may create a point: a
+    /// point belongs to the same plugin the contract's type identity belongs to, so the point is
+    /// rebuilt exactly when the contract is rebuilt. A type's own plugin assembly (a contract the
+    /// plugin carries itself) is attributed to that plugin as well.
+    /// </para>
+    /// </summary>
+    public string PublisherOf(Type contractType)
+    {
+        ArgumentNullException.ThrowIfNull(contractType);
+
+        var assembly = contractType.Assembly;
+        var name = assembly.GetName().Name;
+
+        if (name is not null)
+        {
+            lock (_gate)
+            {
+                foreach (var (id, context) in _rootContexts)
+                {
+                    if (context.Names.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        return id;
+                }
+
+                foreach (var (id, context) in _pluginContexts)
+                {
+                    if (context.Names.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        return id;
+                }
+            }
+        }
+
+        return AssemblyLoadContext.GetLoadContext(assembly) is PluginLoadContext plugin
+            ? plugin.OwnerPluginId
+            : PluginDescriptor.HostSourceId;
+    }
 
     /// <summary>
     /// Describes a plugin by id if it is loaded and, when <paramref name="requestedBy"/> is given,
@@ -973,6 +1017,31 @@ public sealed class PluginManager : IDisposable
     }
 
     /// <summary>
+    /// Reports the ownership failures of the plugins about to be activated and returns their ids.
+    /// <para>
+    /// A plugin whose contract reference graph is unsound is never activated: it would either bind a
+    /// type identity the host cannot account for, or contribute to a point that is not its own. The
+    /// failure is logged here because the plugin never gets a chance to log anything itself.
+    /// </para>
+    /// </summary>
+    private HashSet<string> ReportUnsoundPlugins(
+        ContractOwnership ownership,
+        IReadOnlyDictionary<string, PluginDescriptor> byId,
+        List<PluginFailure> failures)
+    {
+        var blocked = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var failure in ownership.Failures.Where(item => byId.ContainsKey(item.PluginId)))
+        {
+            failures.Add(failure);
+            blocked.Add(failure.PluginId);
+            Services.Log.Warn($"Plugin '{failure.PluginId}' was not activated: {failure.Reason}");
+        }
+
+        return blocked;
+    }
+
+    /// <summary>
     /// Reports ownership problems that are not tied to any single activation, so they stay visible
     /// even when the affected plugins are already active and will not activate again this pass.
     /// </summary>
@@ -1013,14 +1082,17 @@ public sealed class PluginManager : IDisposable
         failures.AddRange(plan.Failures);
 
         // Ownership has to be resolved before the first activation: a contract type identity is
-        // created once and cannot be corrected afterwards.
-        var ownership = PlanOwnership();
-        failures.AddRange(ownership.Failures.Where(failure =>
-            byId.ContainsKey(failure.PluginId)));
+        // created once and cannot be corrected afterwards. A plugin with an unsound reference graph
+        // is reported and never activated - running it would create exactly the identity the check
+        // exists to prevent.
+        var blocked = ReportUnsoundPlugins(PlanOwnership(), byId, failures);
 
         var enabled = new List<PluginRuntime>();
         foreach (var descriptor in plan.Order)
         {
+            if (blocked.Contains(descriptor.Id))
+                continue;
+
             if (CheckDependencies(descriptor) is { } problem)
             {
                 failures.Add(new PluginFailure(descriptor.Id, problem));
@@ -1075,12 +1147,13 @@ public sealed class PluginManager : IDisposable
 
         failures.AddRange(plan.Failures);
 
-        var ownership = PlanOwnership();
-        failures.AddRange(ownership.Failures.Where(failure =>
-            byId.ContainsKey(failure.PluginId)));
+        var blocked = ReportUnsoundPlugins(PlanOwnership(), byId, failures);
 
         foreach (var descriptor in plan.Order)
         {
+            if (blocked.Contains(descriptor.Id))
+                continue;
+
             if (CheckDependencies(descriptor) is { } problem)
             {
                 failures.Add(new PluginFailure(descriptor.Id, problem));
@@ -1236,7 +1309,10 @@ public sealed class PluginManager : IDisposable
         var path = descriptor.AssemblyPath
             ?? throw new InvalidOperationException("Descriptor has neither a factory nor an assembly path.");
 
-        loadContext = new PluginLoadContext(path, ResolveContractChain(descriptor, ownContracts, universe));
+        loadContext = new PluginLoadContext(
+            descriptor.Id,
+            path,
+            ResolveContractChain(descriptor, ownContracts, universe));
         var assembly = loadContext.LoadFromAssemblyPath(path);
         var entry = FindEntryType(assembly)
             ?? throw new InvalidOperationException(

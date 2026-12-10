@@ -45,7 +45,8 @@ internal sealed class ScenarioHost : IPluginHostServices, IPluginLog
         message.StartsWith("Reloaded source ", StringComparison.Ordinal) ||
         message.StartsWith("Contract roots frozen", StringComparison.Ordinal) ||
         message.StartsWith("Contract refresh:", StringComparison.Ordinal) ||
-        message.StartsWith("Registered plugin source ", StringComparison.Ordinal);
+        message.StartsWith("Registered plugin source ", StringComparison.Ordinal) ||
+        message.Contains("' was not activated:", StringComparison.Ordinal);
 }
 
 

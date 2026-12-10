@@ -209,16 +209,51 @@ public interface IPluginRegistry
     /// points. The common case leaves it null.
     /// </param>
     /// <param name="displayName">Optional human-readable name.</param>
-    ExtensionPoint<T> DefinePoint<T>(string? key = null, string? displayName = null);
+    /// <param name="cardinality">
+    /// Whether the point collects contributions or holds one. A single-slot point rejects a second
+    /// live contribution at registration time.
+    /// </param>
+    /// <remarks>
+    /// A point may only be defined by the plugin that publishes <typeparamref name="T"/>'s contract
+    /// assembly, so the point's lifetime always follows the contract's type identity. A consumer that
+    /// needs the point must wait for the publisher instead of creating it.
+    /// </remarks>
+    ExtensionPoint<T> DefinePoint<T>(
+        string? key = null,
+        string? displayName = null,
+        ExtensionPointCardinality cardinality = ExtensionPointCardinality.Many);
 
     /// <summary>Looks up the point for a contract, optionally selecting one keyed variant.</summary>
     ExtensionPoint<T>? GetPoint<T>(string? key = null);
 
     /// <summary>
-    /// Contributes a value to the point for <typeparamref name="T"/>. The contribution disappears
+    /// Contributes a value to the point for <typeparamref name="T"/>; the contribution disappears
     /// with this plugin.
+    /// <para>
+    /// If the point does not exist yet, it is created implicitly - but only by the plugin that
+    /// publishes <typeparamref name="T"/>'s contract, so the point is still owned by its publisher
+    /// and is destroyed with it. A consumer calling this before the publisher has defined the point
+    /// fails with an explicit message rather than owning a point that its own unload would remove.
+    /// </para>
     /// </summary>
     IDisposable Contribute<T>(T value, string? key = null);
+
+    /// <summary>
+    /// Contributes the single implementation of <typeparamref name="T"/>, creating a
+    /// <see cref="ExtensionPointCardinality.Single"/> point implicitly when needed. A second live
+    /// provider fails the registration; it is never resolved by picking one of the two.
+    /// </summary>
+    IDisposable Provide<T>(T value, string? key = null) where T : class;
+
+    /// <summary>
+    /// Returns the single contribution of <typeparamref name="T"/>, or null when the point is absent
+    /// or empty. A point that holds several contributions fails, so this is only safe for contracts
+    /// whose point is a capability slot.
+    /// </summary>
+    T? TryGet<T>(string? key = null) where T : class;
+
+    /// <summary>Returns the single contribution of <typeparamref name="T"/> or throws when absent.</summary>
+    T Require<T>(string? key = null) where T : class;
 
     /// <summary>Attaches an arbitrary disposable to the plugin's lifetime.</summary>
     IDisposable Track(IDisposable disposable);

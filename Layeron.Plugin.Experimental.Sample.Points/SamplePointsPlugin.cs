@@ -11,7 +11,12 @@ public sealed record DemoNote(string Text, string SourcePluginId);
 
 /// <summary>
 /// Defines two independent points for the same contribution contract. This is the uncommon case
-/// that still needs a discriminator; no string is passed at the common call sites.
+/// that still needs a discriminator and an explicit definition; the common single-point case does
+/// not need either.
+/// <para>
+/// The point may be defined here because this plugin owns the contract type: a point always belongs
+/// to the plugin that publishes the contract, so it is rebuilt exactly when that contract is.
+/// </para>
 /// </summary>
 [Plugin("sample.points")]
 public sealed class SamplePointsPlugin : IPlugin

@@ -20,7 +20,7 @@
   -->
   <Target Name="DeploySharedContract" AfterTargets="Build">
     <Copy SourceFiles="$(TargetPath)"
-          DestinationFolder="..\Layeron.Plugin.Experimental\bin\$(Configuration)\$(TargetFramework)\plugins.shared"
+          DestinationFolder="..\Layeron.Plugin.Experimental.Demo\bin\$(Configuration)\$(TargetFramework)\plugins.shared"
           SkipUnchangedFiles="true" />
   </Target>
 

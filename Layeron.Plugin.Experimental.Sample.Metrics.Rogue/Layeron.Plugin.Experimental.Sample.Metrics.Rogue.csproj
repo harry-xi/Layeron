@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Layeron.Plugin.Experimental.Sample.Metrics.Rogue</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Layeron.Plugin.Experimental\Layeron.Plugin.Experimental.csproj" Private="false" />
+    <ProjectReference Include="..\Layeron.Plugin.Experimental.Sample.Metrics.Api\Layeron.Plugin.Experimental.Sample.Metrics.Api.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="LayeronExperimentalPluginId" Value="sample.metrics.rogue" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginName" Value="Sample Rogue Metrics Sink" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginVersion" Value="1.0.0" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginDescription" Value="Deliberately broken: references the metrics contract without depending on its publisher." />
+    <AssemblyMetadata Include="LayeronExperimentalPluginApiVersion" Value="1.0" />
+    <AssemblyMetadata Include="LayeronExperimentalPluginLifetime" Value="reloadable" />
+    <!-- No LayeronExperimentalPluginDependencies on purpose. -->
+  </ItemGroup>
+
+</Project>

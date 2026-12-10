@@ -17,6 +17,23 @@ public sealed class ExtensionPointIdAttribute(string id) : Attribute
     public string Id { get; } = id;
 }
 
+/// <summary>
+/// How many contributions a point accepts at the same time.
+/// <para>
+/// <see cref="Many"/> is the default: a point collects implementations and adding one never fails.
+/// <see cref="Single"/> describes a capability slot: at most one live contribution, and a second
+/// provider is a deployment error reported at registration time rather than a read-time surprise.
+/// </para>
+/// </summary>
+public enum ExtensionPointCardinality
+{
+    /// <summary>Collects contributions; a second contributor is normal.</summary>
+    Many = 0,
+
+    /// <summary>Holds one contribution at a time; a second live contributor is rejected.</summary>
+    Single = 1
+}
+
 /// <summary>Derives extension point ids from contract types.</summary>
 public static class ExtensionPointIdentity
 {
@@ -66,11 +83,16 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
 {
     private readonly List<ExtensionContribution<T>> _contributions = [];
 
-    internal ExtensionPoint(string id, string? displayName, string? ownerPluginId)
+    internal ExtensionPoint(
+        string id,
+        string? displayName,
+        string? ownerPluginId,
+        ExtensionPointCardinality cardinality)
     {
         Id = id;
         DisplayName = displayName;
         OwnerPluginId = ownerPluginId;
+        Cardinality = cardinality;
     }
 
     public string Id { get; }
@@ -78,6 +100,8 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
     public string? DisplayName { get; }
 
     public string? OwnerPluginId { get; }
+
+    public ExtensionPointCardinality Cardinality { get; }
 
     public Type ContributionType => typeof(T);
 
@@ -99,7 +123,28 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
     IReadOnlyList<object> IExtensionPoint.Items =>
         [.. _contributions.Select(item => (object)item.Value!)];
 
+    object? IExtensionPoint.SingleItem => GetSingle();
+
     public int Count => _contributions.Count;
+
+    /// <summary>
+    /// Returns the only contribution, or <c>null</c> when the point has none. Reading a point that
+    /// really holds several contributions fails: returning "the first one" would hide a second
+    /// implementer and make the result depend on activation order.
+    /// </summary>
+    public T? GetSingle()
+    {
+        if (_contributions.Count == 0)
+            return default;
+
+        if (_contributions.Count == 1)
+            return _contributions[0].Value;
+
+        throw new InvalidOperationException(
+            $"Extension point '{Id}' holds {_contributions.Count} contributions " +
+            $"({string.Join(", ", _contributions.Select(item => item.OwnerPluginId))}); " +
+            "read it as a collection instead of a single value.");
+    }
 
     /// <summary>
     /// Adds a contribution. If a subscriber throws, the contribution is rolled back before the
@@ -107,6 +152,13 @@ public sealed class ExtensionPoint<T> : IExtensionPoint
     /// </summary>
     internal IDisposable Add(T value, string ownerPluginId)
     {
+        if (Cardinality == ExtensionPointCardinality.Single && _contributions.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Extension point '{Id}' accepts a single contribution and already holds one " +
+                $"from '{_contributions[0].OwnerPluginId}'.");
+        }
+
         var contribution = new ExtensionContribution<T>(value, ownerPluginId);
         _contributions.Add(contribution);
 
@@ -160,10 +212,19 @@ public interface IExtensionPoint
 
     Type ContributionType { get; }
 
+    ExtensionPointCardinality Cardinality { get; }
+
     int Count { get; }
 
     /// <summary>Contributions as objects; boxed when the contract is a value type.</summary>
     IReadOnlyList<object> Items { get; }
+
+    /// <summary>
+    /// The only contribution as an object, or null when the point is empty. Fails when the point
+    /// really holds several contributions, so host code that must not reference the contract still
+    /// cannot silently pick one.
+    /// </summary>
+    object? SingleItem { get; }
 }
 
 /// <summary>Convenience helpers for extension point subscriptions.</summary>

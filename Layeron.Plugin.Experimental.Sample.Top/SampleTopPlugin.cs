@@ -19,9 +19,6 @@ public sealed class SampleTopPlugin : IPlugin
     {
         Record("Activate");
 
-        if (_context.Registry.GetPoint<ISampleObserver>() is null)
-            throw new InvalidOperationException("The observer point is missing.");
-
         _context.Registry.Contribute<ISampleObserver>(
             new TopObserver(_context.PluginId, _context.Services.Log));
 

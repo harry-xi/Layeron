@@ -19,6 +19,7 @@ public sealed class SampleApplicationPlugin : IApplicationPlugin
     private readonly Queue<Outgoing> _outbox = new();
     private readonly List<SampleMessage> _transcript = [];
     private ExtensionPoint<ISampleObserver>? _observers;
+    private ExtensionPoint<IPluginView>? _views;
     private int _sequence;
     private bool _draining;
 
@@ -30,7 +31,22 @@ public sealed class SampleApplicationPlugin : IApplicationPlugin
 
         _observers = _context.Registry.DefinePoint<ISampleObserver>(displayName: "Sample observers");
         _context.Registry.Track(_observers.Subscribe(OnObserverAdded));
+
+        // A view point is a normal collection: the plugin brings a window, the host decides what to
+        // do with it. The host owns everything it creates from a contribution.
+        _views = _context.Registry.DefinePoint<IPluginView>(displayName: "Sample views");
+        _context.Registry.Track(_views.Subscribe(OnViewAdded, OnViewRemoved));
     }
+
+    private void OnViewAdded(ExtensionContribution<IPluginView> contribution) =>
+        Record($"view-added:{contribution.OwnerPluginId}:{contribution.Value.Title}");
+
+    /// <summary>
+    /// Runs before the plugin is torn down, so the host still sees a live object. The sample only
+    /// records the event and keeps no reference; a real host would close the window and drop it here.
+    /// </summary>
+    private void OnViewRemoved(ExtensionContribution<IPluginView> contribution) =>
+        Record($"view-removed:{contribution.OwnerPluginId}");
 
     public void Activate() => Record("Activate");
 

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The demo host: a console application core that loads the sample plugins and runs the scenarios.
+    It owns everything the library must not know about - the scenario host, the test doubles and the
+    assertions. The library is a plain project reference; the sample plugins are separate assemblies
+    loaded at runtime from their own output folders.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Layeron.Plugin.Experimental.Demo</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The host's copy of the plugin contract types. Plugins reference it with Private="false". -->
+    <ProjectReference Include="..\Layeron.Plugin.Experimental\Layeron.Plugin.Experimental.csproj" />
+  </ItemGroup>
+
+</Project>

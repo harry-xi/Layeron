@@ -22,9 +22,8 @@ public sealed class SampleMetricsReaderPlugin : IPlugin
             $"{_context.PluginId}:Activate optional.sample.optional=" +
             (optional is null ? "absent" : $"present@v{optional.Version}"));
 
-        var point = _context.Registry.GetPoint<IMetricSink>()
-            ?? throw new InvalidOperationException("The metrics hub did not publish the sink point.");
-
+        // The hub publishes the point, so the consumer contributes directly: there is nothing to look
+        // up and no null to handle. If the hub had not published it, Contribute would say so.
         _context.Registry.Contribute<IMetricSink>(
             new ReaderSink(_context.PluginId, _context.Services.Log));
 

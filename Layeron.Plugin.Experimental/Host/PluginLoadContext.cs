@@ -31,12 +31,22 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
     /// Contract contexts in resolution order: the plugin's own context (when it publishes
     /// something), then its ancestors dependency-first.
     /// </param>
-    public PluginLoadContext(string assemblyPath, IReadOnlyList<ContractContext> contracts)
+    public PluginLoadContext(
+        string ownerPluginId,
+        string assemblyPath,
+        IReadOnlyList<ContractContext> contracts)
         : base($"LayeronExperimental:{Path.GetFileNameWithoutExtension(assemblyPath)}", isCollectible: true)
     {
+        OwnerPluginId = ownerPluginId;
         _resolver = new AssemblyDependencyResolver(assemblyPath);
         _contracts = contracts;
     }
+
+    /// <summary>
+    /// The plugin this context belongs to. Contract types carried by the plugin itself are attributed
+    /// to it, which is how the point registry knows the contract has no other publisher.
+    /// </summary>
+    public string OwnerPluginId { get; }
 
     protected override Assembly? Load(AssemblyName assemblyName)
     {

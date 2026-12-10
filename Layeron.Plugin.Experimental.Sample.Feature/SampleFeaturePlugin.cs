@@ -18,11 +18,14 @@ public sealed class SampleFeaturePlugin : IPlugin
     {
         Record("Activate");
 
-        if (_context.Registry.GetPoint<ISampleObserver>() is null)
-            throw new InvalidOperationException("The application plugin did not publish the observer point.");
-
+        // The application plugin published the point, so a plain contribution is enough: there is no
+        // point to look up and no null to handle.
         _context.Registry.Contribute<ISampleObserver>(
             new FeatureObserver(_context.PluginId, _context.Services.Log));
+
+        // A view is something the host displays. The plugin creates it, the host owns it, and it is
+        // gone as soon as this plugin unloads.
+        _context.Registry.Contribute<IPluginView>(new FeatureView(_context.PluginId));
 
         _context.Registry.Track(new ActionDisposable(() => Record("Dispose")));
     }
@@ -40,4 +43,21 @@ internal sealed class FeatureObserver(string pluginId, IPluginLog log) : ISample
         if (message.From == "sample.app")
             reply($"feature-ack {message.Text}");
     }
+}
+
+/// <summary>
+/// The plugin's own view. <see cref="CreateView"/> returns an object created inside the plugin's
+/// load context, which is exactly what "the plugin brings its own window" means: the host never has
+/// to know the plugin's widget type, and dropping the object releases the plugin's types with it.
+/// </summary>
+internal sealed class FeatureView(string pluginId) : IPluginView
+{
+    public string Title => "Feature window";
+
+    public object CreateView() => new FeatureViewContent(pluginId);
+}
+
+internal sealed class FeatureViewContent(string pluginId)
+{
+    public override string ToString() => $"content of {pluginId}";
 }

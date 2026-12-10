@@ -7,32 +7,37 @@
 3. **插件发布的共享契约**：契约总是由插件发布；契约上下文沿依赖图生成，每个插件只拥有自己发布的契约，消费者沿祖先链解析，因此契约可以随发布者插件一起热更新，而树根（宿主 + App 插件）是不可变的。
 4. **子加载器**：App 生命周期插件可以注册插件源，把自己的子插件带入同一套依赖图和生命周期。
 
-系统实现和一个可启动的应用核心都在 `Layeron.Plugin.Experimental`；所有展示真实加载行为的插件都是独立的插件项目：
+系统本身是一个**库**（`Layeron.Plugin.Experimental`），演示宿主是另一个项目（`Layeron.Plugin.Experimental.Demo`），展示真实加载行为的插件又各自是独立项目：
 
 ```
-Layeron.Plugin.Experimental/
+Layeron.Plugin.Experimental/            插件系统库，不认识演示宿主、样例插件或任何 UI 框架
   Abstractions/        插件契约（IPlugin、context、registry、extension point、descriptor）
   Host/                插件管理器、依赖解析、collectible ALC、共享契约 ALC、元数据读取、插件源
-  Scenarios/           应用核心的宿主适配器、断言和场景
+
+Layeron.Plugin.Experimental.Demo/       可启动的演示宿主，也是控制台场景测试器
+  Program.cs           运行全部场景；失败时返回非 0
+  Scenarios/           宿主适配器、断言和场景
   Fixtures/            只用于管理器规则校验的内存测试替身
-  Program.cs           启动应用核心并运行全部场景；失败时返回非 0
 ```
+
+拆分的意义：宿主需要的 API（`PluginManager`、`IPluginContext`、`IPluginRegistry`、`PluginDescriptor`、`IExtensionPoint`…）全在库里，场景、断言、测试替身全在演示项目里。一个真实应用只需要引用库，不需要拖入控制台场景运行器。
 
 `Layeron.Plugin.Experimental.Sample.*` 是真实插件、加载器和它们发布的契约，只用于验证程序集发现、真实依赖和真实卸载：
 
 - `Sample.Actions.Api`：插件发布的扩展点契约（不是插件）
-- `Sample.App`：发布契约的 App 生命周期插件
-- `Sample.Feature`：依赖 App 的可重载插件
+- `Sample.App`：发布契约的 App 生命周期插件（消息中枢 + 视图点）
+- `Sample.Feature`：依赖 App 的可重载插件（观察者 + 自带视图）
 - `Sample.Top`：依赖 Feature 的可重载插件
 - `Sample.Metrics.Api`：**可重载插件**发布的契约，用来验证契约热更新
-- `Sample.Metrics.Hub`：可重载插件，发布 metrics 契约并定义扩展点
+- `Sample.Metrics.Hub`：可重载插件，发布 metrics 契约并**隐式**创建扩展点
 - `Sample.Metrics.Reader`：可重载消费者，同时声明一个缺失的可选依赖
+- `Sample.Metrics.Rogue`：引用 metrics 契约但不依赖发布者，加载期必须被拒绝
 - `Sample.Loader`：App 生命周期子插件加载器
 - `Sample.Points`：自带 keyed 契约的插件
 - `Sample.BadLoader`：可重载插件尝试当加载器，必须被拒绝
 - `Sample.AppChildLoader`：App 插件尝试发布 App 生命周期子插件，必须被拒绝
 
-`Fixtures/` 里的测试替身只用于“缺失依赖、环、版本不足”这类管理器的图规则；这些场景断言的是调度结果，不是程序集加载，所以用内存描述符更直接。除此之外没有插件实现留在应用核心里。
+`Demo/Fixtures/` 里的测试替身只用于“缺失依赖、环、版本不足”这类管理器的图规则；这些场景断言的是调度结果，不是程序集加载，所以用内存描述符更直接。除此之外没有插件实现留在插件系统库里。
 
 ## 核心不变量
 
@@ -132,23 +137,23 @@ public interface ISampleObserver
 public sealed record SampleMessage(int Sequence, string From, string Text);
 ```
 
-发布者只需按类型定义点：
+发布者可以按类型定义点，也可以不定义——第一次贡献会自动创建它：
 
 ```csharp
-// Sample.App：定义点，并订阅新观察者
-var point = context.Registry.DefinePoint<ISampleObserver>(displayName: "Sample observers");
-context.Registry.Track(point.Subscribe(contribution => OnObserverAdded(contribution)));
+// Sample.App：定义点（可选），并订阅新观察者
+var point = context.Registry.DefinePoint<IPluginView>(displayName: "Sample views");
+context.Registry.Track(point.Subscribe(OnViewAdded, OnViewRemoved));
 ```
 
-消费者也只按类型获取和贡献：
+消费者只按类型贡献，不需要先查找点，也没有 null 要处理：
 
 ```csharp
 // Sample.Feature：把实现注册到同一个共享契约上
-if (context.Registry.GetPoint<ISampleObserver>() is null)
-    throw new InvalidOperationException("The application plugin did not publish the observer point.");
-
 context.Registry.Contribute<ISampleObserver>(new FeatureObserver(context.PluginId));
+context.Registry.Contribute<IPluginView>(new FeatureView(context.PluginId));   // 点由 App 发布，直接贡献
 ```
+
+如果点还不存在，`Contribute` 会在**契约发布者**调用时隐式创建它；非发布者调用会失败并说明谁才有资格创建。规则见下面的“隐式定义与归属”。
 
 贡献者身份不需要写进契约。`Contribute` 时注册表已经把 `context.PluginId` 记录为所有者，`point.Contributions` 把值和所有者一起暴露出来：
 
@@ -183,6 +188,71 @@ Check.Equal("Layeron.Plugin.Experimental.Sample.Points", left.ContributionType.A
 ```
 
 这样常见场景完全不需要字符串，复杂场景也只需一个局部 key，而不是一个全局点 id。
+
+### 隐式定义与归属
+
+一个点属于**发布它契约的插件**，而不是属于第一个提到它的插件。`PointRegistry` 通过"这个类型来自哪个契约上下文"推出发布者：
+
+| 类型所在程序集 | 发布者 | 谁能创建点 |
+|---|---|---|
+| 插件发布的契约（`plugins.shared`） | 该插件 | 该插件（App 插件发布的则是 root，永不重载） |
+| 宿主携带（默认 ALC） | `host` | 只有宿主 |
+| 插件自己的程序集（如 `Sample.Points` 的 `DemoNote`） | 该插件 | 该插件 |
+
+于是：
+
+- `DefinePoint` 和隐式创建走同一份检查：owner 必须是契约发布者，否则抛错。所以点的生命周期恒等于契约的类型身份，可重载发布者重建契约时点和它的贡献一起重建；
+- 消费者**不能**创建点——它只能向已存在的点贡献。这避免了"消费者先建点、自己卸载时把别人的贡献一起带走"；
+- keyed 点仍然需要显式 `DefinePoint`：key 是唯一可能写错的字符串，隐式创建只覆盖默认（keyless）点。
+
+贡献之所以能被可靠抽走，靠的是已有的依赖规则而不是额外检查：引用某契约就必然依赖它的发布者，因此发布者卸载时贡献者一定先被卸载。`Sample.Metrics.Rogue` 就是这条规则的否定样本：它引用了 metrics 契约却没有声明依赖，加载期直接失败。
+
+### 单值槽（能力服务）
+
+大多数只有单个实现者的契约是**能力槽**：要么有一个实现，要么没有。它仍然是同一个点表里的一条记录，只是多了基数策略：
+
+```csharp
+// 宿主声明一个槽（契约是宿主携带的，所以只有宿主能建）
+manager.Points.DefinePoint<IHostClock>("Host clock", cardinality: ExtensionPointCardinality.Single);
+
+// 提供者（任何依赖它的插件）
+context.Registry.Provide<IHostClock>(new SystemClock());
+
+// 消费者：不再从集合里取，也没有"多个里挑一个"的歧义
+var optional = context.Registry.TryGet<IHostClock>();
+var required = context.Registry.Require<IHostClock>();   // 缺失即激活失败
+```
+
+| 情形 | 行为 |
+|---|---|
+| 第二个活跃提供者 | 注册时失败（进 `LoadReport.Failed`），不会在读侧静默挑一个 |
+| 槽为空 | `TryGet` 返回 `null`，`Require` 抛错，`GetSingle` 返回 `null` |
+| 点上有多个贡献 | `GetSingle` / `TryGet` / `Require` 抛错并列出各贡献者 |
+| `Provide` 用于集合点 | 拒绝：单值与集合不能混用 |
+
+比"读时发现两个再抛"更早：冲突在第二个插件激活时就进入加载报告，而不是等人来读。
+
+### 插件自带视图（GUI 基础）
+
+宿主 UI 框架尚未确定，所以契约刻意不引用任何 UI 类型：
+
+```csharp
+// Sample.Actions.Api：由 App 插件发布
+[ExtensionPointId("experimental.sample.views")]
+public interface IPluginView
+{
+    string Title { get; }
+    object CreateView();   // 插件在自己的 ALC 里创建窗口/控件
+}
+```
+
+三条由归属关系推出、与具体框架无关的规则：
+
+1. `CreateView` 在插件加载上下文里执行，返回对象可以是插件自己的类型——这正是"插件自带窗口"的含义；
+2. 返回对象归宿主持有：插件不得缓存，宿主在贡献被撤销时必须丢掉所有引用；
+3. 注册只保证"提供了对象"。创建、显示、关闭、销毁由宿主处理，失败由调用者负责；注册表不额外承诺任何东西。
+
+一个部署前提：**UI 框架程序集必须宿主携带**。`PluginLoadContext` 只有在默认 ALC 已加载同名程序集时才回退到宿主副本，否则插件目录里的私有副本会被加载，控件类型身份分裂、宿主无法显示。
 
 ## 插件间消息与状态
 
@@ -505,10 +575,10 @@ Shutdown:
 
 ```powershell
 dotnet build Layeron.Plugin.Experimental.slnx
-dotnet run --project Layeron.Plugin.Experimental --no-build
+dotnet run --project Layeron.Plugin.Experimental.Demo --no-build
 ```
 
-`Layeron.Plugin.Experimental` 是一个可启动的应用核心，同时充当控制台场景测试器：它加载真实插件程序集、执行断言并在失败时返回非 0，不走 `dotnet test`。
+`Layeron.Plugin.Experimental` 是插件系统库；`Layeron.Plugin.Experimental.Demo` 是可启动的演示宿主，同时充当控制台场景测试器：它加载真实插件程序集、执行断言并在失败时返回非 0，不走 `dotnet test`。
 
 演示会依次运行：
 
@@ -516,12 +586,15 @@ dotnet run --project Layeron.Plugin.Experimental --no-build
 2. App 插件回调顺序；
 3. 构造函数注入：context 在构造、激活、释放三个阶段是同一个对象，构造函数失败会回滚；
 4. 类型驱动的扩展点身份，以及同一契约的多个 keyed point；
-5. 子加载器、子插件依赖、`ReloadSource` 子树重建，以及由真实程序集 `Sample.BadLoader` / `Sample.AppChildLoader` 验证的加载器生命周期限制；
-6. 契约上下文沿依赖图生成、树根固定、缺失的可选依赖可被观察；
-7. 契约热更新：换一份部署目录，`ReloadChangedContracts()` 重载发布者及其子树，消费者绑定到新的契约类型身份；
-8. 根契约只报告不重载（`RootContractsChanged`，需重启宿主）；
-9. 可选依赖：缺失可激活、存在即真边、后安装不自动重载、存在时仍校验最低版本；
-10. 缺失依赖、环、版本不足、App→可重载依赖、启动后新增 App 插件等失败路径。
+5. 隐式建点：可重载发布者贡献第一个实现时创建点，依赖它的消费者贡献到同一个点，重载/卸载时点随契约一起重建、消失；`Sample.Metrics.Rogue` 验证“引用契约却不依赖发布者”会在加载期失败；
+6. 单值槽：`Provide` / `TryGet` / `Require`，第二个提供者被拒、槽清空后读到 `null`、`Provide` 不能用于集合点、非发布者不能隐式建点；
+7. 插件自带视图：插件在自己的 ALC 里创建控件对象，宿主读取；卸载时贡献被撤销、宿主不保留对象、无泄漏；
+8. 子加载器、子插件依赖、`ReloadSource` 子树重建，以及由真实程序集 `Sample.BadLoader` / `Sample.AppChildLoader` 验证的加载器生命周期限制；
+9. 契约上下文沿依赖图生成、树根固定、缺失的可选依赖可被观察；
+10. 契约热更新：换一份部署目录，`ReloadChangedContracts()` 重载发布者及其子树，消费者绑定到新的契约类型身份；
+11. 根契约只报告不重载（`RootContractsChanged`，需重启宿主）；
+12. 可选依赖：缺失可激活、存在即真边、后安装不自动重载、存在时仍校验最低版本；
+13. 缺失依赖、环、版本不足、App→可重载依赖、启动后新增 App 插件等失败路径。
 
 全部通过时退出码为 `0`。
 

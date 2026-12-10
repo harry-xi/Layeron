@@ -1,7 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    The plugin system itself: a library. It knows nothing about the demo host, the sample plugins or
+    any UI framework, so it can be referenced by a real application without dragging a console
+    scenario runner along.
+  -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

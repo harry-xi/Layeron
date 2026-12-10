@@ -38,7 +38,7 @@ internal static class ContractScenarios
 
         var point = PointProbe.Read(manager, "experimental.sample.metrics");
         Check.True(point.Exists, "the hub must publish the metrics point.");
-        Check.Equal(1, point.Count, "the reader must contribute to the shared point.");
+        Check.Equal(2, point.Count, "the hub and the reader must both contribute to the shared point.");
         Check.True(
             point.Location is not null &&
             point.Location.StartsWith(directory.Path, StringComparison.OrdinalIgnoreCase),
@@ -109,7 +109,7 @@ internal static class ContractScenarios
 
         var after = PointProbe.Read(manager, "experimental.sample.metrics");
         Check.True(after.Exists, "the point must be republished by the rebuilt group.");
-        Check.Equal(1, after.Count, "the reloaded consumer must contribute again.");
+        Check.Equal(2, after.Count, "the reloaded hub and consumer must contribute again.");
         Check.Equal(before.TypeName, after.TypeName,
             "the contract's type name must be stable across the update.");
         Check.False(
@@ -345,13 +345,20 @@ internal static class ContractScenarios
 /// </summary>
 internal static class PointProbe
 {
-    public readonly record struct Snapshot(bool Exists, int Count, string? TypeName, string? Mvid, string? Location);
+    public readonly record struct Snapshot(
+        bool Exists,
+        int Count,
+        string? TypeName,
+        string? Mvid,
+        string? Location,
+        string? Owner,
+        ExtensionPointCardinality Cardinality);
 
     public static Snapshot Read(PluginManager manager, string pointId)
     {
         var point = manager.GetPoint(pointId);
         if (point is null)
-            return new Snapshot(false, 0, null, null, null);
+            return new Snapshot(false, 0, null, null, null, null, default);
 
         var type = point.ContributionType;
         var assembly = type.Assembly;
@@ -361,7 +368,9 @@ internal static class PointProbe
             point.Count,
             type.FullName,
             assembly.ManifestModule.ModuleVersionId.ToString("N"),
-            assembly.Location);
+            assembly.Location,
+            point.OwnerPluginId,
+            point.Cardinality);
     }
 }
 
@@ -378,7 +387,7 @@ internal static class ContractFile
         if (!File.Exists(path))
             return false;
 
-        var current = ContractCatalog.TryReadMvid(path);
+        var current = ContractFileInfo.TryReadModuleVersion(path);
         if (current is null)
             return false;
 

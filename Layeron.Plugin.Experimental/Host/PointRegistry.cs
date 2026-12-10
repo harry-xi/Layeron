@@ -7,34 +7,79 @@ namespace Layeron.Plugin.Experimental;
 /// The dictionary key is derived from the contract type, not typed by callers. An optional
 /// discriminator selects a second, independent point for the same contract.
 /// </para>
+/// <para>
+/// A point may only be created by the plugin that publishes its contract assembly, which is what
+/// keeps a point's lifetime equal to its contract's type identity: a reloadable publisher rebuilds
+/// the point together with the contract, and a consumer can never own a point that its own unload
+/// would remove while other plugins still contribute to it.
+/// </para>
 /// </summary>
 public sealed class PointRegistry
 {
     private readonly Dictionary<string, IExtensionPoint> _points = new(StringComparer.Ordinal);
+    private readonly Func<Type, string> _publisherOf;
+
+    /// <summary>Creates a registry that treats every contract type as host-published.</summary>
+    public PointRegistry()
+        : this(_ => PluginDescriptor.HostSourceId)
+    {
+    }
+
+    /// <param name="publisherOf">
+    /// Maps a contract type to the id of the plugin that publishes its assembly, or
+    /// <see cref="PluginDescriptor.HostSourceId"/> for a host-carried assembly.
+    /// </param>
+    public PointRegistry(Func<Type, string> publisherOf) =>
+        _publisherOf = publisherOf ?? throw new ArgumentNullException(nameof(publisherOf));
 
     /// <summary>Defines a host-owned point.</summary>
-    public ExtensionPoint<T> DefinePoint<T>(string? key = null, string? displayName = null) =>
-        DefinePoint<T>(key, displayName, ownerPluginId: null);
+    public ExtensionPoint<T> DefinePoint<T>(
+        string? key = null,
+        string? displayName = null,
+        ExtensionPointCardinality cardinality = ExtensionPointCardinality.Many) =>
+        DefinePoint<T>(key, displayName, cardinality, ownerPluginId: null);
 
     internal ExtensionPoint<T> DefinePoint<T>(
         string? key,
         string? displayName,
+        ExtensionPointCardinality cardinality,
         string? ownerPluginId)
     {
         var id = ExtensionPointIdentity.For<T>(key);
+        var owner = ownerPluginId ?? PluginDescriptor.HostSourceId;
+        var publisher = _publisherOf(typeof(T));
+
+        // A point is about a contract's type identity, so only the plugin that publishes that
+        // identity may create it. Otherwise a reloadable relative could own a point for a contract
+        // it does not own, and unloading it would silently remove other plugins' contributions.
+        if (!string.Equals(publisher, owner, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Extension point '{id}' cannot be defined by '{owner}': contract " +
+                $"'{typeof(T).Assembly.GetName().Name}' is published by '{publisher}'.");
+        }
 
         if (_points.TryGetValue(id, out var existing))
         {
-            if (existing is ExtensionPoint<T> typed)
-                return typed;
+            if (existing is not ExtensionPoint<T> typed)
+            {
+                throw new InvalidOperationException(
+                    $"Extension point '{id}' is already defined with contribution type " +
+                    $"'{existing.ContributionType.FullName}' and cannot also be " +
+                    $"defined with '{typeof(T).FullName}'.");
+            }
 
-            throw new InvalidOperationException(
-                $"Extension point '{id}' is already defined with contribution type " +
-                $"'{existing.ContributionType.FullName}' and cannot also be " +
-                $"defined with '{typeof(T).FullName}'.");
+            if (typed.Cardinality != cardinality)
+            {
+                throw new InvalidOperationException(
+                    $"Extension point '{id}' is already defined as {typed.Cardinality} and cannot " +
+                    $"be redefined as {cardinality}.");
+            }
+
+            return typed;
         }
 
-        var point = new ExtensionPoint<T>(id, displayName, ownerPluginId);
+        var point = new ExtensionPoint<T>(id, displayName, ownerPluginId, cardinality);
         _points[id] = point;
         return point;
     }
@@ -51,6 +96,25 @@ public sealed class PointRegistry
     public IExtensionPoint? GetPoint(string id) =>
         _points.TryGetValue(id, out var point) ? point : null;
 
+    /// <summary>The single contribution of a contract, or null when the point is absent or empty.</summary>
+    public T? TryGet<T>(string? key = null) where T : class =>
+        GetPoint<T>(key)?.GetSingle();
+
+    /// <summary>The single contribution of a contract; throws when the point is absent or empty.</summary>
+    public T Require<T>(string? key = null) where T : class
+    {
+        var id = ExtensionPointIdentity.For<T>(key);
+        var point = GetPoint<T>(key)
+            ?? throw new InvalidOperationException(
+                $"Extension point '{id}' is not defined: contract " +
+                $"'{typeof(T).Assembly.GetName().Name}' is published by " +
+                $"'{_publisherOf(typeof(T))}', which has not defined the point (yet).");
+
+        return point.GetSingle()
+            ?? throw new InvalidOperationException(
+                $"Extension point '{id}' has no contribution yet.");
+    }
+
     public IReadOnlyCollection<string> PointIds => [.. _points.Keys];
 
     internal void RemovePoint(string id, string? ownerPluginId)
@@ -62,4 +126,3 @@ public sealed class PointRegistry
         }
     }
 }
-

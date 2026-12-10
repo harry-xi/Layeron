@@ -1,6 +1,3 @@
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
-
 namespace Layeron.Plugin.Experimental;
 
 /// <summary>
@@ -92,7 +89,7 @@ internal sealed class ContractCatalog
         foreach (var file in files)
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            var mvid = TryReadMvid(file);
+            var mvid = ContractFileInfo.TryReadModuleVersion(file);
 
             if (mvid is null)
             {
@@ -137,25 +134,5 @@ internal sealed class ContractCatalog
 
         _contracts = next;
         return changed;
-    }
-
-    /// <summary>Reads the module version id without loading the assembly.</summary>
-    public static string? TryReadMvid(string path)
-    {
-        try
-        {
-            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
-
-            if (!pe.HasMetadata)
-                return null;
-
-            var reader = pe.GetMetadataReader();
-            return reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString("N");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
-        {
-            return null;
-        }
     }
 }
