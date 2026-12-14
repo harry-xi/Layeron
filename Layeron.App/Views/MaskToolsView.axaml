@@ -1,0 +1,295 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:Layeron.App.ViewModels"
+             xmlns:models="using:Layeron.App.Models"
+             mc:Ignorable="d" d:DesignWidth="320" d:DesignHeight="760"
+             x:Class="Layeron.App.Views.MaskToolsView"
+             x:DataType="vm:MaskToolsViewModel">
+
+    <UserControl.Resources>
+        <DataTemplate x:Key="LayerItemTemplate" x:DataType="models:MaskLayer">
+            <TextBlock Text="{Binding Name}"/>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <UserControl.Styles>
+        <!--
+            The section rail: a narrow column of Chinese labels set vertically. The glyphs stay
+            upright and are stacked top to bottom (that is what vertical Chinese typesetting means);
+            rotating the text would tip the characters on their side and, with the tab padding,
+            widen the whole strip.
+        -->
+        <Style Selector="RadioButton.rail">
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Padding" Value="0,3"/>
+            <Setter Property="Margin" Value="0,0,0,1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="PART_Frame"
+                            BorderThickness="2,0,0,0"
+                            CornerRadius="0,3,3,0">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="Center"
+                                          VerticalContentAlignment="Center"
+                                          Padding="{TemplateBinding Padding}"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <Style Selector="RadioButton.rail /template/ Border#PART_Frame">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+        </Style>
+
+        <Style Selector="RadioButton.rail:pointerover /template/ Border#PART_Frame">
+            <Setter Property="Background" Value="{DynamicResource LayeronHoverBrush}"/>
+        </Style>
+
+        <!-- Selected section: accent-tinted surface + full-opacity label, the same visual language
+             the dock uses for its active tab, so "where am I" is readable without looking at the
+             content. The thin left bar is the accent indicator. -->
+        <Style Selector="RadioButton.rail:checked /template/ Border#PART_Frame">
+            <Setter Property="Background" Value="{DynamicResource LayeronSelectionBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LayeronAccentBrush}"/>
+        </Style>
+
+        <Style Selector="TextBlock.railLabel">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="LineHeight" Value="14"/>
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="TextWrapping" Value="NoWrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundLowBrush}"/>
+        </Style>
+
+        <Style Selector="RadioButton.rail:checked TextBlock.railLabel">
+            <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style Selector="TextBlock.sectionTitle">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel Margin="6">
+
+        <!-- ── Header ───────────────────────────────────────────────── -->
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,4">
+            <TextBlock Text="掩膜工具" FontWeight="SemiBold"/>
+            <TextBlock Text="没有掩膜图层。先在遮罩管理器中新建一层，或用切片工具绘制。"
+                       IsVisible="{Binding !HasLayers}"
+                       FontSize="11" TextWrapping="Wrap" Opacity="0.7"/>
+        </StackPanel>
+
+        <!-- ── Shared busy / status ─────────────────────────────────── -->
+        <Grid DockPanel.Dock="Bottom" Margin="0,4,0,0"
+              RowDefinitions="Auto,Auto" RowSpacing="4">
+            <ProgressBar IsVisible="{Binding ShowBusyBar}"
+                         IsIndeterminate="{Binding IsProgressIndeterminate}"
+                         Minimum="0" Maximum="100"
+                         Value="{Binding ProgressValue}"/>
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBlock Text="{Binding StatusText}"
+                           TextWrapping="Wrap" FontSize="11"
+                           VerticalAlignment="Center"/>
+                <Button Grid.Column="1" Content="取消"
+                        Command="{Binding CancelCommand}"
+                        IsVisible="{Binding IsBusy}"/>
+            </Grid>
+        </Grid>
+
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="4">
+
+            <!-- ── Section rail ────────────────────────────────────── -->
+            <!-- A short panel must not clip the rail: it scrolls instead of overflowing. -->
+            <Border Grid.Column="0"
+                    BorderBrush="{DynamicResource ThemeBorderLowColor}"
+                    BorderThickness="0,0,1,0"
+                    Padding="0,0,1,0">
+                <ScrollViewer VerticalScrollBarVisibility="Hidden"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <RadioButton Classes="rail"
+                                     GroupName="MaskToolsSection"
+                                     ToolTip.Tip="布尔运算"
+                                     AutomationProperties.Name="布尔运算"
+                                     IsChecked="{Binding IsBooleanSelected, Mode=OneWay}"
+                                     Command="{Binding ShowBooleanCommand}">
+                            <TextBlock Classes="railLabel" Text="布&#10;尔"/>
+                        </RadioButton>
+
+                        <RadioButton Classes="rail"
+                                     GroupName="MaskToolsSection"
+                                     ToolTip.Tip="立方体裁剪"
+                                     AutomationProperties.Name="立方体裁剪"
+                                     IsChecked="{Binding IsClipSelected, Mode=OneWay}"
+                                     Command="{Binding ShowClipCommand}">
+                            <TextBlock Classes="railLabel" Text="裁&#10;剪"/>
+                        </RadioButton>
+
+                        <RadioButton Classes="rail"
+                                     GroupName="MaskToolsSection"
+                                     ToolTip.Tip="区域生长"
+                                     AutomationProperties.Name="区域生长"
+                                     IsChecked="{Binding IsGrowSelected, Mode=OneWay}"
+                                     Command="{Binding ShowGrowCommand}">
+                            <TextBlock Classes="railLabel" Text="生&#10;长"/>
+                        </RadioButton>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- ── Section content ─────────────────────────────────── -->
+            <ScrollViewer Grid.Column="1">
+                <Panel>
+
+                    <!-- Boolean -->
+                    <StackPanel IsVisible="{Binding IsBooleanSelected}"
+                                Spacing="6" Margin="4,1,0,0">
+                        <TextBlock Classes="sectionTitle" Text="布尔运算"/>
+                        <TextBlock Text="两个图层逐体素合并，结果写入新图层，源图层不变。"
+                                   FontSize="10" Opacity="0.6" TextWrapping="Wrap"/>
+
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6"
+                              RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
+                            <TextBlock Text="A" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding Layers}"
+                                      ItemTemplate="{StaticResource LayerItemTemplate}"
+                                      SelectedItem="{Binding SelectedLeft, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="1" Text="B" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding Layers}"
+                                      ItemTemplate="{StaticResource LayerItemTemplate}"
+                                      SelectedItem="{Binding SelectedRight, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="2" Text="运算" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding Operations}"
+                                      SelectedItem="{Binding SelectedOperation, Mode=TwoWay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:MaskOperationChoice">
+                                        <TextBlock Text="{Binding Label}"/>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </Grid>
+
+                        <Button Content="计算并生成新图层"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding BooleanCommand}"/>
+                    </StackPanel>
+
+                    <!-- Box clip -->
+                    <StackPanel IsVisible="{Binding IsClipSelected}"
+                                Spacing="6" Margin="4,1,0,0">
+                        <TextBlock Classes="sectionTitle" Text="立方体裁剪"/>
+                        <TextBlock Text="按与坐标轴平行的立方体保留或移除体素；坐标为闭区间体素下标。"
+                                   FontSize="10" Opacity="0.6" TextWrapping="Wrap"/>
+
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding Layers}"
+                                  ItemTemplate="{StaticResource LayerItemTemplate}"
+                                  SelectedItem="{Binding SelectedClip, Mode=TwoWay}"/>
+
+                        <Grid ColumnDefinitions="Auto,*,*" ColumnSpacing="6"
+                              RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
+                            <TextBlock Text="" />
+                            <TextBlock Grid.Column="1" Text="最小" FontSize="10" Opacity="0.6"
+                                       HorizontalAlignment="Center"/>
+                            <TextBlock Grid.Column="2" Text="最大" FontSize="10" Opacity="0.6"
+                                       HorizontalAlignment="Center"/>
+
+                            <TextBlock Grid.Row="1" Text="X" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="{Binding MaxX}"
+                                           Value="{Binding BoxMinX, Mode=TwoWay}"/>
+                            <NumericUpDown Grid.Row="1" Grid.Column="2" Minimum="0" Maximum="{Binding MaxX}"
+                                           Value="{Binding BoxMaxX, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="2" Text="Y" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="{Binding MaxY}"
+                                           Value="{Binding BoxMinY, Mode=TwoWay}"/>
+                            <NumericUpDown Grid.Row="2" Grid.Column="2" Minimum="0" Maximum="{Binding MaxY}"
+                                           Value="{Binding BoxMaxY, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="3" Text="Z" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="{Binding MaxZ}"
+                                           Value="{Binding BoxMinZ, Mode=TwoWay}"/>
+                            <NumericUpDown Grid.Row="3" Grid.Column="2" Minimum="0" Maximum="{Binding MaxZ}"
+                                           Value="{Binding BoxMaxZ, Mode=TwoWay}"/>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                            <TextBlock Text="立方体边长" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Column="1" Minimum="1" Maximum="8192" Increment="16"
+                                           Value="{Binding BoxSize, Mode=TwoWay}"/>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Content="全卷" Command="{Binding WholeVolumeCommand}"/>
+                            <Button Content="以十字线为中心" Command="{Binding CenterBoxCommand}"/>
+                        </StackPanel>
+
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding ClipModes}"
+                                  SelectedIndex="{Binding SelectedClipMode, Mode=TwoWay}"/>
+
+                        <Button Content="裁剪并生成新图层"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding ClipCommand}"/>
+                    </StackPanel>
+
+                    <!-- Region grow -->
+                    <StackPanel IsVisible="{Binding IsGrowSelected}"
+                                Spacing="6" Margin="4,1,0,0">
+                        <TextBlock Classes="sectionTitle" Text="区域生长"/>
+                        <TextBlock Text="种子由切片点击选取：选择「区域生长」工具后在掩膜体素上单击；也可直接输入坐标。"
+                                   FontSize="10" Opacity="0.6" TextWrapping="Wrap"/>
+
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding Layers}"
+                                  ItemTemplate="{StaticResource LayerItemTemplate}"
+                                  SelectedItem="{Binding SelectedGrow, Mode=TwoWay}"/>
+
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6"
+                              RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
+                            <TextBlock Text="X" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Column="1" Minimum="0" Maximum="{Binding MaxX}"
+                                           Value="{Binding SeedX, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="1" Text="Y" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="{Binding MaxY}"
+                                           Value="{Binding SeedY, Mode=TwoWay}"/>
+
+                            <TextBlock Grid.Row="2" Text="Z" VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="{Binding MaxZ}"
+                                           Value="{Binding SeedZ, Mode=TwoWay}"/>
+                        </Grid>
+
+                        <TextBlock Text="{Binding SeedText}" FontSize="10" Opacity="0.7" TextWrapping="Wrap"/>
+
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                            <TextBlock Text="连通" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding Connectivities}"
+                                      SelectedIndex="{Binding SelectedConnectivity, Mode=TwoWay}"/>
+                        </Grid>
+
+                        <WrapPanel ItemSpacing="6" LineSpacing="6">
+                            <Button Content="选择种子" Command="{Binding ActivateSeedToolCommand}"/>
+                            <Button Content="用十字线" Command="{Binding UseCrosshairSeedCommand}"/>
+                            <Button Content="生长" Command="{Binding GrowCommand}"/>
+                        </WrapPanel>
+                    </StackPanel>
+
+                </Panel>
+            </ScrollViewer>
+        </Grid>
+    </DockPanel>
+</UserControl>

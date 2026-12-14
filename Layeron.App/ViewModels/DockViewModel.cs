@@ -46,6 +46,7 @@ public class DockViewModel : ViewModelBase
         ResetLayoutCommand = ReactiveCommand.Create(ResetLayout);
 
         OpenMaskManagerCommand = ReactiveCommand.Create(OpenMaskManager);
+        OpenMaskToolsCommand = ReactiveCommand.Create(OpenMaskTools);
         OpenAnnotationManagerCommand = ReactiveCommand.Create(OpenAnnotationManager);
         OpenWindowLevelCommand = ReactiveCommand.Create(OpenWindowLevel);
         OpenFilterRunnerCommand = ReactiveCommand.Create(OpenFilterRunner);
@@ -91,6 +92,7 @@ public class DockViewModel : ViewModelBase
     public ReactiveCommand<RxVoid, RxVoid> ResetLayoutCommand { get; }
 
     public ReactiveCommand<RxVoid, RxVoid> OpenMaskManagerCommand { get; }
+    public ReactiveCommand<RxVoid, RxVoid> OpenMaskToolsCommand { get; }
     public ReactiveCommand<RxVoid, RxVoid> OpenAnnotationManagerCommand { get; }
     public ReactiveCommand<RxVoid, RxVoid> OpenWindowLevelCommand { get; }
     public ReactiveCommand<RxVoid, RxVoid> OpenFilterRunnerCommand { get; }
@@ -157,6 +159,8 @@ public class DockViewModel : ViewModelBase
     
     private void OpenMaskManager()
         => OpenSessionTool(DockableIds.MaskManager, _sessionManager.Current?.MaskManager);
+
+    private void OpenMaskTools() => OpenToolById(DockableIds.MaskTools, "掩膜工具");
 
     private void OpenAnnotationManager()
         => OpenSessionTool(DockableIds.AnnotationManager, _sessionManager.Current?.AnnotationManager);

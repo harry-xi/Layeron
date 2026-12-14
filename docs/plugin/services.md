@@ -96,13 +96,21 @@ services.Volumes.Replace(newVolume);
 public interface IMaskService
 {
     IReadOnlyList<IMaskLayer> Layers { get; }
+    IMaskLayer? ActiveLayer { get; }
     event Action? Changed;                 // 图层增删
     event Action? ContentChanged;          // 像素变化
 
     IMaskLayer Add(string name, Big3DBitMap bitmap, MaskColor color);
     void Remove(IMaskLayer layer);
     void NotifyContentChanged();
+
+    // 逐体素布尔运算，返回新位图（不改动两个输入）
+    Big3DBitMap Combine(
+        IMaskLayer left, IMaskLayer right, MaskBooleanOperation operation,
+        CancellationToken ct = default, Action<double>? progress = null);
 }
+
+public enum MaskBooleanOperation { Union, Intersect, Subtract, ExclusiveOr }
 
 public interface IMaskLayer
 {
@@ -126,7 +134,16 @@ var layer = services.Masks.Add("My Segmentation", bitmap, MaskColor.Yellow.WithA
 
 // 直接写像素之后必须显式通知，UI 才会刷新
 services.Masks.NotifyContentChanged();
+
+// 布尔运算：并/交/差/对称差。整卷按 64³ 块并行计算，输入不会被修改，
+// 结果要成为图层还得自己 Add，把"计算"与"发布"分开。
+var union = services.Masks.Combine(
+    services.Masks.Layers[0], services.Masks.Layers[1], MaskBooleanOperation.Union,
+    ct, fraction => services.Log.Info("union progress {Fraction:P0}", fraction));
+services.Masks.Add("Union", union, MaskColor.Green.WithAlpha(102));
 ```
+
+`Combine` 的 `left` 是"被过滤"的掩膜、`right` 是参数：`Subtract` 得到 `left \ right`，`ExclusiveOr` 是恰好一边置位。两个掩膜维度必须一致，否则抛 `ArgumentException`。在 1361×1361×901 的真实掩膜上，一次整卷运算通常在几十毫秒内完成；它可在后台线程调用、可取消，并按块平面报告进度。
 
 要点：
 

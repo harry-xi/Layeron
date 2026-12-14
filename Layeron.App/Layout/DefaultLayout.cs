@@ -102,6 +102,7 @@ public static class DefaultLayout
                             [
                                 Dockable(DockableIds.Toolbox, "Toolbox", "工具箱"),
                                 Dockable(DockableIds.MaskManager, "MaskManager", "Mask Manager"),
+                                Dockable(DockableIds.MaskTools, "MaskTools", "掩膜工具"),
                                 Dockable(DockableIds.AnnotationManager, "AnnotationManager", "Annotation Manager"),
                                 Dockable(DockableIds.WindowLevel, "WindowLevel", "Window Level"),
                                 Dockable(DockableIds.FilterRunner, "FilterRunner", "滤波器运行器")

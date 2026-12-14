@@ -607,6 +607,7 @@ public class DockFactory : Factory
         Register(DockableIds.WindowLevel, _ => _sessions.Current!.WindowLevel);
         Register(DockableIds.FilterRunner, _ => new FilterRunnerViewModel(_sessions, _filters));
         Register(DockableIds.Toolbox, _ => new ToolboxViewModel(_sessions, _tools));
+        Register(DockableIds.MaskTools, _ => new MaskToolsViewModel(_sessions));
         Register(DockableIds.Log, _ => new LogViewerViewModel());
     }
 

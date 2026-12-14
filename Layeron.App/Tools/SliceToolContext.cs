@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Avalonia.Threading;
+using Layeron.App.Masks;
 using Layeron.App.Models;
 using Layeron.App.Tools.Geometry;
 using Layeron.App.ViewModels;
@@ -34,6 +35,9 @@ internal sealed class SliceToolContext : ISliceToolContext
     }
 
     public bool CanEdit => _shared.Array != null && _masks.ActiveMask?.Bitmap != null;
+
+    /// <summary>The layer the user marked active; the target of every host tool's edit.</summary>
+    internal MaskLayer? ActiveMask => _masks.ActiveMask;
 
     public MaskWriteMode WriteMode => _service.WriteMode;
 
@@ -151,6 +155,15 @@ internal sealed class SliceToolContext : ISliceToolContext
 
     /// <summary>Shows a transient busy hint in the toolbox (e.g. the magic wand's growing note).</summary>
     internal void SetBusyStatus(string? status) => _service.SetBusyStatus(status);
+
+    /// <summary>
+    /// Publishes the region-grow seed picked by a built-in tool. Not part of the plugin contract:
+    /// the panel that consumes the seed lives in the host, so only host tools need this seam.
+    /// </summary>
+    internal void SetMaskSeed(MaskSeed seed) => _service.SetSeed(seed);
+
+    /// <summary>Clears the region-grow seed and its overlay marker.</summary>
+    internal void ClearMaskSeed() => _service.SetSeed(null);
 
     private (object Array, SlicePlane Plane, int Index, double[,] Map)? _costCache;
 

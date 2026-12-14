@@ -278,13 +278,20 @@ public sealed record VolumeSnapshot(Layeron.Big3DArray.ReadonlyBig3DArray? Volum
 public interface IMaskService
 {
     IReadOnlyList<IMaskLayer> Layers { get; }
+    IMaskLayer? ActiveLayer { get; }
     event Action? Changed;
     event Action? ContentChanged;
 
     IMaskLayer Add(string name, Big3DBitMap bitmap, MaskColor color);
     void Remove(IMaskLayer layer);
     void NotifyContentChanged();
+
+    Big3DBitMap Combine(
+        IMaskLayer left, IMaskLayer right, MaskBooleanOperation operation,
+        CancellationToken ct = default, Action<double>? progress = null);
 }
+
+public enum MaskBooleanOperation { Union, Intersect, Subtract, ExclusiveOr }
 
 public interface IMaskLayer
 {
@@ -294,6 +301,8 @@ public interface IMaskLayer
     Big3DBitMap Bitmap { get; }
 }
 ```
+
+`Combine` 返回新位图、不改动输入；`Subtract` 是 `left \ right`，`ExclusiveOr` 是恰好一边置位。运算按 64³ 块并行，在 1361×1361×901 的掩膜上通常在几十毫秒内完成，可在后台线程调用并支持取消与按块平面的进度回调。
 
 ### IAnnotationService / IAnnotationLayer / AnnotationShape
 

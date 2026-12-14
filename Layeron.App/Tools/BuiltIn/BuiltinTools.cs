@@ -50,6 +50,11 @@ internal static class BuiltinTools
         {
             Descriptor = EraserTool.SharedDescriptor,
             Factory = () => new EraserTool()
+        },
+        new SliceToolContribution
+        {
+            Descriptor = MaskRegionGrowTool.SharedDescriptor,
+            Factory = () => new MaskRegionGrowTool()
         }
     ];
 }

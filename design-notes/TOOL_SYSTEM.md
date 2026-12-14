@@ -439,3 +439,39 @@ P1–P3 顺序执行（P2/P3 依赖 P1 的契约冻结）；每阶段结束跑�
 **设计稿 §3 与实现契约的差异**（文档轮核对，以 `Plugin.Abstractions\SliceTools.cs` 为准）：`SliceToolContribution` 只有 `Descriptor` + `Factory`（无独立 `Id` 成员，工具 id 即 `Descriptor.Id`）；`SlicePointerPhase` 在 `Press/Move/Release/Hover` 之外新增 `SecondaryPress`（右键按下；仅在工具的 `ISliceTool.WantsSecondaryPress` 为 true 时送达，默认 false 保持右键移动十字线，无独立 `Click/DoubleClick`——双击是 `Press` 的 `ClickCount >= 2`）；`SliceCursor` 无 `None`（仅 `Arrow/Crosshair/Disc`；`Disc` 是 P6 新增的圆环光标，宿主隐藏平台光标并自绘）；`SliceToolDescriptor.Description`、`ISliceToolContext.GetPlaneCount` 为实现新增；`AddSliceTool` 的查重只扫贡献表（无法跨层引用内置清单），内置 `layeron.tools.*` 前缀按**保留前缀**文档化——插件撞内置 id 会被接受但被目录遮蔽；`MaskEditHistory` 字节预算实现为 512 MB（设计稿记 1 GB），宿主内部细节不进插件文档。
 
 **至此设计 §11 全部阶段（P1–P5）完成。**
+
+---
+
+## 14. 掩膜工具面板与批量掩膜运算（2026-12-14）
+
+**面板**：新增宿主停靠面板 `layeron.tool.maskTools`（「掩膜工具」，`MaskToolsViewModel` + `MaskToolsView`），默认布局在右侧工具坞、遮罩管理器之后，Tools 菜单可重新打开。面板内部用**左侧 18 px 竖向标签条**切换三个操作（布尔 / 裁剪 / 生长，`ToolTip` + `AutomationProperties.Name` 给出全名，内容区顶部有完整标题）：工具窗本身就是坞里的一个 tab，横向标签会变成 tab 套 tab；标签按中文竖排处理——字形保持直立、逐字自上而下排列（不是旋转文字），每项约 34 px 高。选中态沿用停靠标签页的视觉语言：`LayeronSelectionBrush` 强调色底 + 2 px 左侧强调条 + 亮色半粗标签，未选中为暗色文字，悬停为 `LayeronHoverBrush`。标签条在矮面板里可滚动（隐藏滚动条，滚轮可用），内容区独立滚动，因此小高度不会裁掉标签或表单。当前页索引存在 VM 里（`SelectedSection` + `IsBooleanSelected/IsClipSelected/IsGrowSelected`），切片点选种子时自动切到「生长」。布尔：A/B 图层 + 并/交/差/对称差；裁剪：X/Y/Z 闭区间 + 保留/移除盒内 + 全卷/以十字线取盒；生长：种子、6/26 连通、生长按钮。底部共享状态行、进度条与取消按钮。
+
+**算法层**（`Layeron.App\Masks\`，纯 BCL + Big3DArray，无 UI 依赖）：
+
+| 文件 | 内容 |
+|---|---|
+| `MaskBooleanOps` | 并/交/差/异或；逐 64³ 块决策：空/满块按占用直接跳过或整体复制，只有真正混合的块做打包字运算（`MaskBlockOps` 的 `Vector<ulong>` 内核）；按块平面 `Parallel.For` |
+| `MaskBoxClip` | 轴对齐盒裁剪；完全在盒外的块直接丢弃/复制，仅跨越盒面的块按行 + X 位掩码处理；盒完全在卷外 → 空盒（不会被 `Clamp` 误吸附到边界） |
+| `MaskRegionGrow` | 行程（run）级 3D 连通域生长：扁平打包快照 + 访问位图，队列入队整段水平行程，出队时对相邻行做整字位运算；超过 256 MB/数组预算时回退到稀疏块逐体素 BFS |
+| `MaskProgressCounter` | 块并行运算的节流进度（≥1‰ 变化或 40 ms） |
+| `MaskSeed` | 会话级区域生长种子（体素 + 图层） |
+
+**区域生长迁移**：`layeron.tools.regiongrow` 从 `Layeron.Plugins.MaskMorphology` 移入宿主内置工具（`App\Tools\BuiltIn\MaskRegionGrowTool.cs`），交互改为**单击选种子**：写入 `SliceToolService.Seed` 并画一个种子标记，生长按钮在掩膜工具面板；Esc 清种子。插件只剩形态学面板（`AssemblyPluginTests` 同步断言插件不再贡献切片工具）。
+
+**程序化 API**：`IMaskService.Combine(left, right, MaskBooleanOperation, ct, progress) -> Big3DBitMap`（契约 `Services.cs`），插件/脚本可直接复用同一实现；结果不自动成层，`Add` 保持"计算/发布"分离。
+
+**真实数据实测**（`C:\Users\harry\Desktop\shen-png`，1361×1361×901 ≈ 16.7 亿体素）：
+
+| 操作 | 耗时 |
+|---|---|
+| 布尔（组件掩膜 / 位移变体 / 半裁剪变体） | 0–4 ms |
+| 布尔（稠密 mask，含 1.17 亿置位） | 4–20 ms |
+| 方块裁剪（全卷 / 半卷 / 256³ / 空盒） | 0–34 ms |
+| 掩膜快照 `Clone` | 2–8 ms |
+| 区域生长 27.8M 体素连通域（6/26 连通） | 129–216 ms（原逐体素实现 1.9 s / 5.3 s，结果逐体素一致） |
+
+**进度策略**：布尔/裁剪在 0.5 s 后显示等待条、1.5 s 后显示百分比；区域生长在实测 0.2 s 量级，不做进度提示。所有运算后台执行、可取消、不修改源图层，结果作为新图层发布。
+
+**测试**：`App.Test\MaskOperationsTests.cs`（18 例：四种布尔语义、字/块边界、满/空块与 padding 不变量、维度校验、盒裁剪四种边界、6/26 连通、跨字 run、随机掩膜与暴力 BFS 对齐、稀疏回退与打包路径一致）；`App.Test\MaskToolsPanelTests.cs`（7 例：工具注册与种子映射、空体素/Esc、面板布尔/裁剪/生长发布、跨面板种子同步、视图加载绑定）。
+
+验证：全解决方案 0 警告 0 错误；App 174/174、插件 261/261、核心库 100/100 通过。

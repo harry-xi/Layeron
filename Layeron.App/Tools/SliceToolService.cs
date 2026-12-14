@@ -1,6 +1,7 @@
 using Layeron.App.Tools.Geometry;
 using System;
 using System.Collections.Generic;
+using Layeron.App.Masks;
 using Layeron.App.ViewModels;
 using Layeron.Plugin.Abstractions;
 
@@ -27,6 +28,7 @@ public sealed class SliceToolService : IDisposable
     private bool _autoConnectEnabled = true;
     private int _autoConnectMaxGap = 16;
     private string? _busyStatus;
+    private MaskSeed? _seed;
     private bool _disposed;
 
     public SliceToolService(ToolCatalog catalog, SharedDataSourceViewModel shared, MaskManagerViewModel masks)
@@ -59,6 +61,9 @@ public sealed class SliceToolService : IDisposable
 
     /// <summary>Raised when the shared write mode or an option value changed.</summary>
     public event Action? StateChanged;
+
+    /// <summary>Raised when the seed picked for a region grow changed.</summary>
+    public event Action? SeedChanged;
 
     public string? ActiveToolId => _active?.Descriptor.Id;
 
@@ -145,6 +150,23 @@ public sealed class SliceToolService : IDisposable
 
         _busyStatus = status;
         StateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// The mask voxel a region grow should start from, or null when none was picked. Set by the
+    /// region-grow slice tool (a click on a mask voxel) and read by the mask tools panel, which is
+    /// what lets the seed be picked on a slice and the grow started from the panel.
+    /// </summary>
+    public MaskSeed? Seed => _seed;
+
+    /// <summary>Stores (or clears, with null) the region-grow seed and notifies listeners.</summary>
+    internal void SetSeed(MaskSeed? seed)
+    {
+        if (Nullable.Equals(_seed, seed))
+            return;
+
+        _seed = seed;
+        SeedChanged?.Invoke();
     }
 
     /// <summary>Activates the tool with the given id; null deactivates (browse mode).</summary>
@@ -317,6 +339,11 @@ public sealed class SliceToolService : IDisposable
         // Layers that were removed take their commands with them: undoing into a dead layer
         // would either throw or silently write into a detached bitmap.
         History.Prune(layer => _masks.Masks.Contains(layer));
+
+        // A seed from a removed layer is dead state too: growing from it would either fail or
+        // produce a component of a layer the user no longer has.
+        if (_seed is { } seed && !_masks.Masks.Contains(seed.Layer))
+            SetSeed(null);
     }
 
     private void OnHistoryChanged() => HistoryChanged?.Invoke();

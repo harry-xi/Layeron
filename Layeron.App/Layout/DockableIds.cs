@@ -19,6 +19,7 @@ public static class DockableIds
     public const string WindowLevel = "layeron.tool.windowLevel";
     public const string FilterRunner = "layeron.tool.filterRunner";
     public const string Toolbox = "layeron.tool.toolbox";
+    public const string MaskTools = "layeron.tool.maskTools";
     public const string Log = "layeron.tool.log";
 
     /// <summary>

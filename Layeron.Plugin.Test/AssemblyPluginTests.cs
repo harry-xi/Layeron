@@ -158,8 +158,8 @@ public sealed class AssemblyPluginTests
 
         var sliceTools = manager.PointRegistry.GetPoint<SliceToolContribution>(ToolPoints.SliceTools);
         Assert.IsNotNull(sliceTools, "the host-owned slice tool point must exist");
-        Assert.AreEqual(1, sliceTools.Count, "region growing must be contributed as a slice tool");
-        Assert.AreEqual("layeron.maskmorphology.regiongrow", sliceTools.Items[0].Descriptor.Id);
+        Assert.AreEqual(0, sliceTools.Count,
+            "region growing moved to the host: the plugin contributes only its morphology panel");
 
         var result = (plugin.Descriptor.Id, plugin.Descriptor.Name ?? "");
         manager.Unload("layeron.maskmorphology");
