@@ -212,6 +212,39 @@ internal sealed class TestMaskService : IMaskService
         Changed?.Invoke();
     }
 
+    public Big3DBitMap Combine(
+        IMaskLayer left,
+        IMaskLayer right,
+        MaskBooleanOperation operation,
+        CancellationToken ct = default,
+        Action<double>? progress = null)
+    {
+        var a = left.Bitmap;
+        var b = right.Bitmap;
+        if (!a.MatchesDimensions(b.SizeX, b.SizeY, b.SizeZ))
+            throw new ArgumentException("Masks must have the same dimensions.", nameof(right));
+
+        var result = new Big3DBitMap(a.SizeX, a.SizeY, a.SizeZ);
+        for (var z = 0; z < a.SizeZ; z++)
+        for (var y = 0; y < a.SizeY; y++)
+        for (var x = 0; x < a.SizeX; x++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var value = operation switch
+            {
+                MaskBooleanOperation.Union => a[x, y, z] || b[x, y, z],
+                MaskBooleanOperation.Intersect => a[x, y, z] && b[x, y, z],
+                MaskBooleanOperation.Subtract => a[x, y, z] && !b[x, y, z],
+                _ => a[x, y, z] ^ b[x, y, z]
+            };
+
+            result[x, y, z] = value;
+        }
+
+        progress?.Invoke(1.0);
+        return result;
+    }
+
     public void NotifyContentChanged()
     {
         NotifyCount++;

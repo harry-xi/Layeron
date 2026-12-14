@@ -84,6 +84,29 @@ public interface IVolumeService
     long[]? ComputeHistogram(CancellationToken ct = default, Action<double>? progress = null);
 }
 
+/// <summary>
+/// Voxel-wise set operation offered by <see cref="IMaskService.Combine"/>.
+/// <para>
+/// The operand order matters: <c>left</c> is the mask whose pixels are being filtered, <c>right</c>
+/// the argument. Every operation returns a new bitmap, so a caller can chain them without ever
+/// mutating a layer it does not own.
+/// </para>
+/// </summary>
+public enum MaskBooleanOperation
+{
+    /// <summary>Both masks: <c>left ∪ right</c>.</summary>
+    Union = 0,
+
+    /// <summary>Only voxels set in both: <c>left ∩ right</c>.</summary>
+    Intersect = 1,
+
+    /// <summary>Voxels of the left mask that are not set in the right one: <c>left \ right</c>.</summary>
+    Subtract = 2,
+
+    /// <summary>Voxels set in exactly one of the two: <c>left △ right</c>.</summary>
+    ExclusiveOr = 3
+}
+
 /// <summary>A mask layer as seen by plugins. Pixel content is written through <see cref="Bitmap"/>.</summary>
 public interface IMaskLayer
 {
@@ -128,6 +151,26 @@ public interface IMaskService
 
     /// <summary>Removes a layer previously returned by <see cref="Add"/>.</summary>
     void Remove(IMaskLayer layer);
+
+    /// <summary>
+    /// Computes a voxel-wise set operation between the bitmaps of two layers and returns a new,
+    /// independent bitmap; neither input is modified. The maps must have the same dimensions.
+    /// <para>
+    /// This is the same packed, block-parallel implementation the host's mask tools use, so a plugin
+    /// or script does not have to re-implement union/intersection/subtraction over a large volume.
+    /// On a 1361×1361×901 mask a whole-volume operation takes tens of milliseconds, so it is safe to
+    /// call on a background thread, cancellable, and reports progress as a fraction in [0, 1] (once
+    /// per block plane at most). The result is not added to the session: pass it to
+    /// <see cref="Add"/> when it should become a layer, which keeps "compute" and "publish"
+    /// separate.
+    /// </para>
+    /// </summary>
+    Big3DBitMap Combine(
+        IMaskLayer left,
+        IMaskLayer right,
+        MaskBooleanOperation operation,
+        CancellationToken ct = default,
+        Action<double>? progress = null);
 
     /// <summary>Tells the UI that mask pixels changed.</summary>
     void NotifyContentChanged();

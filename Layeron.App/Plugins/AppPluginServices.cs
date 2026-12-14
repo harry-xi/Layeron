@@ -226,6 +226,19 @@ internal sealed class AppMaskService : IMaskService, IDisposable
             _manager?.RemoveLayer(typed);
     }
 
+    /// <inheritdoc />
+    public Big3DBitMap Combine(
+        IMaskLayer left,
+        IMaskLayer right,
+        MaskBooleanOperation operation,
+        CancellationToken ct = default,
+        Action<double>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        return Layeron.App.Masks.MaskBooleanOps.Apply(left.Bitmap, right.Bitmap, operation, ct, progress);
+    }
+
     public void NotifyContentChanged() => _manager?.RaiseMasksContentChanged();
 
     private void Attach(ISession? session)
