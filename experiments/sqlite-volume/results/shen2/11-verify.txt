@@ -1,0 +1,7 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+layer 15 阈值 [22639, 28597] dims 1273x1273x1037 src 2927189
+mismatches 0, legacy 18, sqlite 18

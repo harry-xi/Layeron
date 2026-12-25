@@ -1,0 +1,47 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+
+== 1. Full volume: load the whole volume into memory =====================
+impl          min/med/max ms  MB/s          note        
+raw file read  361/368/377   4935          I/O ceiling, no materialization
+Big3DArray.Load  636/789/789   2300          existing format -> 7260 x 256 KiB arrays
+SQLite -> byte[][]  605/621/621   2924          one row per 64^3 block, same layout
+SQLite -> reusable buffer  1085/1397/1526  1300          I/O only, no block arrays
+
+== 2. Full masks: load every mask into a Big3DBitMap =====================
+mask          blocks        file ms       sqlite ms     slowdown      file MiB      db MiB      
+Mask 1        60            5             1             0.26x         0.04          0.05        
+Region Point 1  272           14            5             0.40x         0.43          0.45        
+Region Point 2  340           9             10            1.06x         0.15          0.15        
+Region Point 3 副本  645           20            20            1.02x         1.59          1.60        
+Region Point 3  651           25            22            0.90x         1.61          1.61        
+Region Point 4  465           17            16            0.94x         1.05          1.07        
+Region Point 5 Edit  215           9             5             0.57x         0.36          0.37        
+Region Point 5  216           9             5             0.48x         0.37          0.38        
+Region Unassigned  1320          30            27            0.91x         0.68          0.72        
+Temp1         5812          142           125           0.88x         7.86          8.03        
+mask4_clean_r5  188           6             16            2.61x         0.35          0.35        
+mask4_clean_r5_closed  188           3             3             0.86x         0.18          0.19        
+mask4_clean_r5_closed  188           3             3             0.87x         0.18          0.19        
+去噪 mask (T>=300, r=2.5)  2091          49            59            1.21x         4.26          4.29        
+区域生长 ← 区域生长 ← 膨胀 Cube r=2 ←   669           21            11            0.54x         0.70          0.72        
+阈值 [0, 51]    5888          105           115           1.09x         182.35        7.67        
+TOTAL         19208         468           444           0.95x         202.2         27.8        
+
+== 3. Secondary: random 256 KiB block reads (warm cache) =================
+impl          mean ms       p50 ms        p99 ms        MB/s        
+file RandomAccess  0.040         0.037         0.084         6219        
+sqlite point select  0.182         0.104         1.554         1372        
+
+== 4. Secondary: random Z slice (484 blocks = 126 MiB per slice) =========
+file RandomAccess  102 ms        4 slices      25 ms/slice 
+sqlite point select  363 ms        4 slices      91 ms/slice 
+
+== 5. Database size ======================================================
+sqlite file   1909.7 MiB  
+volume.b3d    1815.0 MiB  
+mask files    202.2 MiB     16 files    
+combined original  2017.2 MiB  
+sqlite / original  0.95x       

@@ -1,0 +1,35 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+
+== Tuning matrix (first 512 volume blocks = 256 MiB) =====================
+  volume: 512 blocks, 256.0 MiB payload
+  database: 256.3 MiB, 512 block rows, build 449 ms
+  volume: 512 blocks, 256.0 MiB payload
+  database: 257.2 MiB, 512 block rows, build 332 ms
+  volume: 512 blocks, 256.0 MiB payload
+  database: 260.9 MiB, 512 block rows, build 311 ms
+  volume: 512 blocks, 256.0 MiB payload
+  database: 256.3 MiB, 512 block rows, build 396 ms
+  volume: 512 blocks, 256.0 MiB payload
+  database: 260.9 MiB, 512 block rows, build 256 ms
+variant       scan ms       scan MB/s     rand ms       rand MB/s     p99 ms        db MiB      
+page 4K  (without rowid)  274           934           1.855         270           2.473         256         
+page 16K (without rowid)  210           1221          1.039         481           6.642         257         
+page 64K (without rowid)  170           1506          0.843         593           6.125         261         
+page 4K  (rowid + index)  214           1199          0.384         1302          3.361         256         
+page 64K (rowid + index)  152           1682          0.288         1737          4.581         261         
+
+== mmap on page-64K rowid variant ========================================
+mmap          rand ms       p99 ms        rand MB/s   
+0 MiB         0.270         2.714         1853        
+256 MiB       0.230         2.632         2174        
+1024 MiB      0.228         3.889         2196        
+
+== Whole-volume-as-one-blob variant (256 MiB) ============================
+  blob db: 256.1 MiB
+file pread    49ms 5202MB/s  rand 0.068ms p99 0.108ms 7351MB/s
+sqlite blob   47ms 5443MB/s  rand 0.067ms p99 0.111ms
+sqlite blocks  see table above              

@@ -1,0 +1,8 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+  baseline             managed       0  private      21  working set      34 MiB
+  .b3d volume          managed    3400  private    3458  working set    3462 MiB  (+3437)
+  + 14 .b3m masks     managed    3637  private    3741  working set    3738 MiB  (+3721)

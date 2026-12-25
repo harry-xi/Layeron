@@ -1,0 +1,25 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+
+== Full database build ===================================================
+  volume: 6800 blocks, 3400.0 MiB payload
+  mask  1: Mask 3                                    63 blocks, 2016 KiB payload
+  mask  2: parta 副本                                 442 blocks, 14144 KiB payload
+  mask  3: parta                                    459 blocks, 14688 KiB payload
+  mask  4: partb 副本                                 621 blocks, 19808 KiB payload
+  mask  5: partb                                    729 blocks, 23328 KiB payload
+  mask  6: partc                                    223 blocks, 6336 KiB payload
+  mask  7: partd                                    195 blocks, 6208 KiB payload
+  mask  8: parte                                    220 blocks, 7040 KiB payload
+  mask  9: 区域生长 ← 阈值 [0, 23433]                      11 blocks, 352 KiB payload
+  mask 10: 差集 partb 副本 − partb 副本 副本                621 blocks, 19872 KiB payload
+  mask 11: 差集 partd − 腐蚀 Ball r=10 ← 闭运算 Ball r=3 ← partd   195 blocks, 6240 KiB payload
+  mask 12: 闭运算 Ball r=4 ← Mask 3                     63 blocks, 2016 KiB payload
+  mask 13: 阈值 [0, 23433]                           1793 blocks, 56544 KiB payload
+  mask 14: 阈值 [22639, 28597]                       1945 blocks, 62240 KiB payload
+  database: 3470.8 MiB, 14380 block rows, build 27707 ms
+total         27707 ms      14380 rows    3635.2 MiB payload  3470.8 MiB file
+pages         65536 B       55533 pages   0 free      

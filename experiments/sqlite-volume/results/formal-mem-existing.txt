@@ -1,0 +1,7 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+  baseline             managed       0  private      20  working set      33 MiB
+  .b3d volume          managed    1815  private    1856  working set    1864 MiB  (+1836)
+  + 16 .b3m masks     managed    2413  private    2628  working set    2629 MiB  (+2608)

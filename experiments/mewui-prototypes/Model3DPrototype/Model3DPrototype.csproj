@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Layeron.Prototypes.Model3D</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aprillz.MewUI" Version="0.23.0" />
+    <!-- Prototype reference to the Mew3D submodule at the repository root. -->
+    <ProjectReference Include="..\..\..\Layeron.Mew3D\src\Layeron.Mew3D\Layeron.Mew3D.csproj" />
+    <ProjectReference Include="..\..\..\Layeron.Mew3D\src\Layeron.Mew3D.Windows\Layeron.Mew3D.Windows.csproj" />
+  </ItemGroup>
+
+</Project>

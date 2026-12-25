@@ -1,0 +1,13 @@
+<Solution>
+  <Project Path="Layeron.App/Layeron.App.csproj" />
+  <Project Path="Layeron.Big3DArray/Layeron.Big3DArray.csproj" />
+  <Project Path="Layeron.Big3DArray.Test/Layeron.Big3DArray.Test.csproj" />
+  <Project Path="Layeron.Big3DArray.Bench/Layeron.Big3DArray.Bench.csproj" />
+  <Project Path="Layeron.Contracts/Layeron.Contracts.csproj" />
+  <Project Path="Layeron.Contracts.UI/Layeron.Contracts.UI.csproj" />
+  <Project Path="Layeron.Core/Layeron.Core.csproj" />
+  <Project Path="Layeron.Plugin/Layeron.Plugin.csproj" />
+  <Project Path="Layeron.Storage.Sqlite/Layeron.Storage.Sqlite.csproj" />
+  <Project Path="Layeron.Mew3D/src/Layeron.Mew3D/Layeron.Mew3D.csproj" />
+  <Project Path="Layeron.Mew3D/src/Layeron.Mew3D.Windows/Layeron.Mew3D.Windows.csproj" />
+</Solution>

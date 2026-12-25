@@ -1,0 +1,8 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+  baseline (cache  256 MiB) managed       0  private      20  working set      32 MiB
+  loaded in   1.4s     managed    2413  private    2626  working set    2635 MiB  (+2606)  sqlite 95 MiB  pager 95 MiB
+  shrink_memory        managed    2413  private    2532  working set    2537 MiB  (+2512)  sqlite 0 MiB
+  connection closed    managed    2413  private    2532  working set    2534 MiB  (+2512)

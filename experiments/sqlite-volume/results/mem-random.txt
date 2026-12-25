@@ -1,0 +1,8 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+in-memory volume voxel  31.8 ns       31 Mlookups/s
+in-memory 256 KiB block scan  23.0 us       10860 MB/s  
+in-memory mask voxel  31.6 ns       32 Mlookups/s
+in-memory 32 KiB mask block copy  1.4 us      

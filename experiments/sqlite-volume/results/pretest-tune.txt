@@ -1,0 +1,34 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+
+== Tuning matrix (first 512 volume blocks = 128 MiB) =====================
+  volume: 512 blocks, 128.0 MiB payload
+  database: 128.3 MiB, 512 block rows, build 248 ms
+  volume: 512 blocks, 128.0 MiB payload
+  database: 129.2 MiB, 512 block rows, build 171 ms
+  volume: 512 blocks, 128.0 MiB payload
+  database: 132.9 MiB, 512 block rows, build 170 ms
+  volume: 512 blocks, 128.0 MiB payload
+  database: 128.3 MiB, 512 block rows, build 206 ms
+  volume: 512 blocks, 128.0 MiB payload
+  database: 132.9 MiB, 512 block rows, build 135 ms
+variant       scan ms       scan MB/s     rand ms       rand MB/s     p99 ms        db MiB      
+page 4K  (without rowid)  125           1023          0.905         276           1.381         128         
+page 16K (without rowid)  78            1632          0.547         457           1.147         129         
+page 64K (without rowid)  116           1100          0.429         583           1.980         133         
+page 4K  (rowid + index)  119           1071          0.261         958           1.829         128         
+page 64K (rowid + index)  86            1481          0.173         1441          1.127         133         
+
+== mmap on page-64K rowid variant ========================================
+mmap          rand ms       p99 ms        rand MB/s   
+0 MiB         0.166         0.328         1505        
+256 MiB       0.170         1.218         1471        
+1024 MiB      0.166         1.173         1506        
+
+== Whole-volume-as-one-blob variant (128 MiB) ============================
+  blob db: 128.1 MiB
+file pread    27ms 4786MB/s  rand 0.035ms p99 0.073ms 7099MB/s
+sqlite blob   26ms 4864MB/s  rand 0.037ms p99 0.083ms
+sqlite blocks  see table above              

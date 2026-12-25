@@ -1,0 +1,9 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+in-memory volume voxel  38.7 ns       26 Mlookups/s
+in-memory 512 KiB block scan  34.8 us       14358 MB/s  
+in-memory mask voxel  16.3 ns       61 Mlookups/s
+in-memory 32 KiB mask block copy  0.6 us      

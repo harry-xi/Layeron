@@ -1,0 +1,3 @@
+[submodule "Layeron.Mew3D"]
+	path = Layeron.Mew3D
+	url = https://github.com/harry-xi/Layeron.Mew3D.git

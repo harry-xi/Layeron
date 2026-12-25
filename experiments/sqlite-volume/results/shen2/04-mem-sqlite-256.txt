@@ -1,0 +1,9 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+  baseline (cache  256 MiB) managed       0  private      20  working set      33 MiB
+  loaded in   1.4s     managed    3637  private    3790  working set    3789 MiB  (+3769)  sqlite 71 MiB  pager 71 MiB
+  shrink_memory        managed    3637  private    3721  working set    3719 MiB  (+3701)  sqlite 0 MiB
+  connection closed    managed    3637  private    3723  working set    3718 MiB  (+3702)

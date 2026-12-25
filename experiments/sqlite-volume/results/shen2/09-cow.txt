@@ -1,0 +1,12 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+  COW prototype mask: 阈值 [22639, 28597], mixed blocks: 1945, full copy: 60.8 MiB
+deep copy     6.4 ms        +60.8 MiB   
+COW snapshot  0.02 ms       +0.0 MiB    
+modify 1% (19)  0.1 ms        +0.6 MiB data  0.6 MiB net 
+modify 10% (194)  0.7 ms        +6.1 MiB data  6.1 MiB net 
+modify 50% (972)  4.1 ms        +30.4 MiB data  30.5 MiB net
+400-block plane copy  11.2 us       per slice (median of 20)

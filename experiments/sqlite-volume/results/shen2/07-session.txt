@@ -1,0 +1,40 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+  session: journal=wal, sync=1, cache=-32768, autocheckpoint=1000, auto_vacuum=0
+  baseline (open)       managed 0 private 23 ws 36 MiB sqlite 1 pager 0
+
+== 1. One-time volume load ===============================================
+volume load   1337 ms       3400.0 MiB    2542 MiB/s  
+  after volume          managed 3400 private 3495 ws 3491 MiB sqlite 32 pager 32
+  after shrink_memory   managed 3400 private 3463 ws 3458 MiB sqlite 0 pager 0
+
+== 2. Small rows (10k meta rows, WAL+NORMAL) =============================
+insert 10k rows  22.5 ms     
+select p50/p95/p99  0.003/0.003/0.006 ms
+update autocommit p50/p99  0.030/0.063 ms  100-row batch  0.20 ms     
+
+== 3. Archive text BLOBs =================================================
+size          codec         stored        write ms      read ms       WAL after MiB
+1 MiB         none          1.00 MiB      2.0           0.4           33.6        
+1 MiB         gzip          0.01 MiB      0.1           1.1           33.6        
+10 MiB        none          10.00 MiB     12.8          3.6           43.8        
+10 MiB        gzip          0.07 MiB      0.2           7.7           44.0        
+50 MiB        none          50.00 MiB     4370.0        37.0          94.1        
+50 MiB        gzip          0.34 MiB      40.3          44.7          94.1        
+small rows after archive  0.003/0.004/0.008 ms select  0.024/0.053 ms update
+wal_checkpoint(TRUNCATE)  685.7 ms      WAL 0.00 MiB
+archive locals released  gc 16 ms      managed 3401 private 3903 ws 3842
+after shrink_memory  managed 3401 private 3871 ws 3810 sqlite 0 pager 0
+
+== 4. Mask load/unload and deterministic release =========================
+all 14 masks load  209 ms        managed 3638 private 3801 ws 3780
+unload all + collect  7 ms          managed 3401 private 3785 ws 3764
+big mask load x15 p50/p95  34/43 ms      collect p50/p95  13.7/37.3 ms
+cycle 5       gc 13.0 ms    managed 3462 private 3646 ws 3650
+cycle 10      gc 15.1 ms    managed 3462 private 3652 ws 3648
+cycle 15      gc 16.1 ms    managed 3462 private 3691 ws 3659
+final shrink_memory  6.1 ms        managed 3462 private 3682 ws 3649 sqlite 0 pager 0
+freelist_count  0             db 3532.9 MiB  free 0.0 MiB

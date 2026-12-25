@@ -1,0 +1,26 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+
+== Full database build ===================================================
+  volume: 7260 blocks, 1815.0 MiB payload
+  mask  1: Mask 1                                    60 blocks, 1920 KiB payload
+  mask  2: Region Point 1                           272 blocks, 8704 KiB payload
+  mask  3: Region Point 2                           340 blocks, 9216 KiB payload
+  mask  4: Region Point 3 副本                        645 blocks, 20640 KiB payload
+  mask  5: Region Point 3                           651 blocks, 20832 KiB payload
+  mask  6: Region Point 4                           465 blocks, 14880 KiB payload
+  mask  7: Region Point 5 Edit                      215 blocks, 6880 KiB payload
+  mask  8: Region Point 5                           216 blocks, 6912 KiB payload
+  mask  9: Region Unassigned                       1320 blocks, 42240 KiB payload
+  mask 10: Temp1                                   5812 blocks, 185984 KiB payload
+  mask 11: mask4_clean_r5                           188 blocks, 6016 KiB payload
+  mask 12: mask4_clean_r5_closed                    188 blocks, 6016 KiB payload
+  mask 13: mask4_clean_r5_closed                    188 blocks, 6016 KiB payload
+  mask 14: 去噪 mask (T>=300, r=2.5)                 2091 blocks, 65248 KiB payload
+  mask 15: 区域生长 ← 区域生长 ← 膨胀 Cube r=2 ← Region Point 3 副本   669 blocks, 21344 KiB payload
+  mask 16: 阈值 [0, 51]                              5888 blocks, 186720 KiB payload
+  database: 1909.7 MiB, 26468 block rows, build 6661 ms
+total         6661 ms       26468 rows    2410.3 MiB payload  1909.7 MiB file
+pages         65536 B       30555 pages   0 free      

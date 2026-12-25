@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="SliceViewPrototype/SliceViewPrototype.csproj" />
+  <Project Path="Model3DPrototype/Model3DPrototype.csproj" />
+  <Project Path="PluginDockPrototype/PluginDockPrototype.csproj" />
+</Solution>

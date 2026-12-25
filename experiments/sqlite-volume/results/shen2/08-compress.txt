@@ -1,0 +1,14 @@
+priority: High, thread=Highest, timer=1ms, ecoqos=off
+data : D:\shen-2\out_crop
+work : D:\projects\Layeron\experiments\sqlite-volume\out\shen2
+sqlite: 3.53.4
+
+  mixed blocks: 7526, current bitset payload: 235.19 MiB
+
+== In-memory mixed-block encodings (payload bytes; adaptive includes 1-byte tag) 
+codec         encoded MiB   vs bitset     encode ms     decode ms     enc us/blk    dec us/blk    est 400-block decode ms
+bitset        235.19        1.000         85            12            11.3          1.5           0.61        
+wordlist      89.85         0.382         72            80            9.6           10.6          4.26        
+setbits(delta)  266.96        1.135         264           315           35.0          41.8          16.74       
+adaptive      74.57         0.317         153           53            20.3          7.0           2.79        
+  (est 400-block decode = one mask z-slice worth of blocks; in-memory bitset slice is much cheaper because it only copies 512 B/block)

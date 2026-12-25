@@ -1,0 +1,24 @@
+data : C:\Users\harry\Desktop\shen-png
+work : D:\projects\Layeron\experiments\sqlite-volume\out
+sqlite: 3.53.4
+
+
+== Mask compression ratios (payload only) ================================
+mask          raw MB        gz whole      gz/block      gz/group8     gz/group64    blocks      
+Mask 1        1.9           45K           50K           46K           45K           60 (5ms)    
+Region Point 1  8.5           443K          457K          444K          443K          272 (33ms)  
+Region Point 2  9.0           150K          158K          148K          150K          288 (18ms)  
+Region Point 3 副本  20.2          1628K         1635K         1629K         1628K         645 (94ms)  
+Region Point 3  20.3          1647K         1653K         1646K         1646K         651 (101ms) 
+Region Point 4  14.5          1079K         1091K         1080K         1079K         465 (71ms)  
+Region Point 5 Edit  6.7           373K          380K          373K          372K          215 (28ms)  
+Region Point 5  6.8           381K          388K          381K          381K          216 (28ms)  
+Region Unassigned  41.2          687K          738K          689K          688K          1320 (61ms) 
+Temp1         181.6         8032K         8220K         8029K         8028K         5812 (2875ms)
+mask4_clean_r5  5.9           356K          362K          356K          356K          188 (129ms) 
+mask4_clean_r5_closed  5.9           185K          193K          186K          185K          188 (87ms)  
+mask4_clean_r5_closed  5.9           184K          192K          184K          184K          188 (93ms)  
+去噪 mask (T>=300, r=2.5)  63.7          4351K         4397K         4350K         4350K         2039 (1441ms)
+区域生长 ← 区域生长 ← 膨胀 Cube r=2 ← Re  20.8          717K          738K          717K          717K          667 (330ms) 
+阈值 [0, 51]    182.3         7733K         7852K         7724K         7737K         5835 (2794ms)
+  (gz whole = what the current .b3m does; gz/block = one blob per 64^3 block)
