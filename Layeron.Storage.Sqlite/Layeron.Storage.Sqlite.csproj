@@ -4,11 +4,19 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
     <RootNamespace>Layeron.Storage.Sqlite</RootNamespace>
+    <AssemblyName>Layeron.Storage.Sqlite</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.9" />
+    <PackageReference Include="SQLitePCLRaw.provider.sqlite3" Version="2.1.11" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Layeron.Big3DArray\Layeron.Big3DArray.csproj" />
+    <ProjectReference Include="..\Layeron.Contracts\Layeron.Contracts.csproj" />
     <ProjectReference Include="..\Layeron.Core\Layeron.Core.csproj" />
   </ItemGroup>
 

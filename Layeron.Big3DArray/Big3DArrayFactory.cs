@@ -6,6 +6,19 @@ namespace Layeron.Big3DArray
     /// Non-generic entry point for loading/creating volumes whose element type is only known
     /// at runtime (e.g. from the serialized header). Dispatches to the typed generic classes.
     /// </summary>
+    /// <summary>
+    /// Header-level description of a serialized volume, returned by <see cref="Big3DArrayFactory.PeekHeader"/>.
+    /// </summary>
+    public sealed record VolumeFileHeader(
+        PixelElementType ElementType,
+        int X,
+        int Y,
+        int Z,
+        int BlocksX,
+        int BlocksY,
+        int BlocksZ,
+        bool IsCompressed);
+
     public static class Big3DArrayFactory
     {
         /// <summary>
@@ -73,23 +86,37 @@ namespace Layeron.Big3DArray
         /// Peek the element type of a serialized file without loading its voxel data.
         /// Accepts both raw and gzip-compressed volumes.
         /// </summary>
-        public static PixelElementType PeekElementType(string filePath)
+        public static PixelElementType PeekElementType(string filePath) => PeekHeader(filePath).ElementType;
+
+        /// <summary>
+        /// Peek the full header of a serialized volume without loading its voxel data.
+        /// Accepts both raw and gzip-compressed volumes.
+        /// </summary>
+        public static VolumeFileHeader PeekHeader(string filePath)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             Span<byte> header = stackalloc byte[VolumeHeader.Size];
             fs.ReadExactly(header[..2]);
 
+            bool compressed;
             if (IsGZip(header))
             {
+                compressed = true;
                 using var gz = OpenDecompressor(fs, header[..2]);
                 gz.ReadExactly(header);
             }
             else
             {
+                compressed = false;
                 fs.ReadExactly(header[2..]);
             }
 
-            return VolumeHeader.Parse(header).ElementType;
+            var parsed = VolumeHeader.Parse(header);
+            return new VolumeFileHeader(
+                parsed.ElementType,
+                parsed.X, parsed.Y, parsed.Z,
+                parsed.BlocksX, parsed.BlocksY, parsed.BlocksZ,
+                compressed);
         }
 
         /// <summary>

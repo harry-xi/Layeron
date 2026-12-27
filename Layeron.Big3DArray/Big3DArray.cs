@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Layeron.Big3DArray
 {
@@ -171,12 +172,22 @@ namespace Layeron.Big3DArray
                 throw new InvalidOperationException($"Unsupported element type {typeof(T)}; only byte and ushort are supported.");
         }
 
-        readonly T[][] blocks;
+        readonly T[][]? blocks;
+        readonly byte[][]? rawBlocks;
+
         /// <summary>
         /// The storage blocks, reachable from derived types in this assembly: the mutable subclass's
         /// bulk writers commit whole slices and blocks through it instead of the per-voxel setter.
         /// </summary>
-        private protected T[][] Blocks => blocks;
+        private protected T[][] Blocks => blocks ??
+            throw new InvalidOperationException("This volume is backed by raw bytes and is read-only.");
+
+        private int BlockSpanCount => blocks?.Length ?? rawBlocks!.Length;
+
+        private ReadOnlySpan<T> BlockSpan(int blockIndex) =>
+            blocks is not null
+                ? blocks[blockIndex]
+                : MemoryMarshal.Cast<byte, T>(rawBlocks![blockIndex]);
 
         protected ReadonlyBig3DArray(int x, int y, int z) : base(x, y, z)
         {
@@ -190,6 +201,62 @@ namespace Layeron.Big3DArray
             this.blocks = blocks;
         }
 
+        internal ReadonlyBig3DArray(int x, int y, int z, byte[][] rawBlocks) : base(x, y, z)
+        {
+            this.rawBlocks = rawBlocks;
+        }
+
+        /// <summary>
+        /// Builds a read-only volume whose blocks are already stored as serialized little-endian
+        /// bytes (for example the BLOBs read from SQLite). No element conversion or copy is made:
+        /// element access reinterprets each byte array in place, so 16-bit projects do not pay for
+        /// a transient byte[] per block plus a widened ushort[] copy.
+        /// </summary>
+        public static ReadonlyBig3DArray<T> FromRawBlocks(int x, int y, int z, byte[][] rawBlocks)
+        {
+            if (x <= 0 || y <= 0 || z <= 0)
+                throw new ArgumentOutOfRangeException(nameof(x), "Dimensions must be positive.");
+            ArgumentNullException.ThrowIfNull(rawBlocks);
+            if (!BitConverter.IsLittleEndian)
+                throw new PlatformNotSupportedException("Raw block loading requires a little-endian platform.");
+
+            var blocksX = (x + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var blocksY = (y + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var blocksZ = (z + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var expectedBlocks = blocksX * blocksY * blocksZ;
+            var expectedBytes = VolumeIO.BlockVolume * Unsafe.SizeOf<T>();
+
+            if (rawBlocks.Length != expectedBlocks)
+            {
+                throw new ArgumentException(
+                    $"Expected {expectedBlocks} blocks for {x}x{y}x{z}, got {rawBlocks.Length}.",
+                    nameof(rawBlocks));
+            }
+
+            for (var i = 0; i < rawBlocks.Length; i++)
+            {
+                if (rawBlocks[i] is null)
+                    throw new ArgumentException($"Block {i} is null.", nameof(rawBlocks));
+                if (rawBlocks[i].Length != expectedBytes)
+                {
+                    throw new ArgumentException(
+                        $"Block {i} has {rawBlocks[i].Length} bytes; expected {expectedBytes}.",
+                        nameof(rawBlocks));
+                }
+            }
+
+            return new RawBlockReadonlyBig3DArray<T>(x, y, z, rawBlocks);
+        }
+
+        private sealed class RawBlockReadonlyBig3DArray<TElement> : ReadonlyBig3DArray<TElement>
+            where TElement : unmanaged
+        {
+            internal RawBlockReadonlyBig3DArray(int x, int y, int z, byte[][] rawBlocks)
+                : base(x, y, z, rawBlocks)
+            {
+            }
+        }
+
         public sealed override PixelElementType ElementType =>
             typeof(T) == typeof(byte) ? PixelElementType.Byte : PixelElementType.UInt16;
 
@@ -201,7 +268,7 @@ namespace Layeron.Big3DArray
             var blockY = y / VolumeIO.BlockSize;
             var blockZ = z / VolumeIO.BlockSize;
             var blockIndex = blockX + BlocksX * (blockY + BlocksY * blockZ);
-            var block = blocks[blockIndex];
+            var block = BlockSpan(blockIndex);
             var localX = x - blockX * VolumeIO.BlockSize;
             var localY = y - blockY * VolumeIO.BlockSize;
             var localZ = z - blockZ * VolumeIO.BlockSize;
@@ -217,7 +284,7 @@ namespace Layeron.Big3DArray
             var blockY = y / VolumeIO.BlockSize;
             var blockZ = z / VolumeIO.BlockSize;
             var blockIndex = blockX + BlocksX * (blockY + BlocksY * blockZ);
-            var block = blocks[blockIndex];
+            var block = Blocks[blockIndex];
             var localX = x - blockX * VolumeIO.BlockSize;
             var localY = y - blockY * VolumeIO.BlockSize;
             var localZ = z - blockZ * VolumeIO.BlockSize;
@@ -242,9 +309,9 @@ namespace Layeron.Big3DArray
         /// </summary>
         public ReadOnlySpan<T> GetBlockSpan(int blockIndex)
         {
-            if ((uint)blockIndex >= (uint)blocks.Length)
+            if ((uint)blockIndex >= (uint)BlockSpanCount)
                 throw new ArgumentOutOfRangeException(nameof(blockIndex));
-            return blocks[blockIndex];
+            return BlockSpan(blockIndex);
         }
 
         /// <summary>Direct, zero-copy view of one storage block addressed by block grid position.</summary>
@@ -252,17 +319,17 @@ namespace Layeron.Big3DArray
         {
             if ((uint)blockX >= (uint)BlocksX || (uint)blockY >= (uint)BlocksY || (uint)blockZ >= (uint)BlocksZ)
                 throw new ArgumentOutOfRangeException(nameof(blockX));
-            return blocks[blockX + BlocksX * (blockY + BlocksY * blockZ)];
+            return BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
         }
 
         /// <summary>Copies one storage block into a caller-owned buffer (no allocation).</summary>
         public void CopyBlock(int blockIndex, Span<T> destination)
         {
-            if ((uint)blockIndex >= (uint)blocks.Length)
+            if ((uint)blockIndex >= (uint)BlockSpanCount)
                 throw new ArgumentOutOfRangeException(nameof(blockIndex));
             if (destination.Length < BlockVolumeElements)
                 throw new ArgumentException($"Destination must hold at least {BlockVolumeElements} elements.", nameof(destination));
-            blocks[blockIndex].AsSpan().CopyTo(destination);
+            BlockSpan(blockIndex).CopyTo(destination);
         }
 
         /// <summary>
@@ -296,7 +363,7 @@ namespace Layeron.Big3DArray
             for (var by = y0 / VolumeIO.BlockSize; by <= (lastY - 1) / VolumeIO.BlockSize; by++)
             for (var bx = x0 / VolumeIO.BlockSize; bx <= (lastX - 1) / VolumeIO.BlockSize; bx++)
             {
-                var block = GetBlockSpan(bx, by, bz);
+                var block = BlockSpan(bx + BlocksX * (by + BlocksY * bz));
                 var originX = bx * VolumeIO.BlockSize;
                 var originY = by * VolumeIO.BlockSize;
                 var originZ = bz * VolumeIO.BlockSize;
@@ -354,7 +421,7 @@ namespace Layeron.Big3DArray
                 {
                     var x0 = blockX * VolumeIO.BlockSize;
                     var cols = Math.Min(VolumeIO.BlockSize, X - x0);
-                    var block = blocks[blockX + BlocksX * (blockY + BlocksY * blockZ)];
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
                     for (var ly = 0; ly < rows; ly++)
                     {
                         var rowBase = lzBase + ly * VolumeIO.BlockSize;
@@ -388,7 +455,7 @@ namespace Layeron.Big3DArray
                 {
                     var x0 = blockX * VolumeIO.BlockSize;
                     var cols = Math.Min(VolumeIO.BlockSize, X - x0);
-                    var block = blocks[blockX + BlocksX * (blockY + BlocksY * blockZ)];
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
                     for (var lz = 0; lz < rows; lz++)
                     {
                         var zBase = lz * VolumeIO.BlockSize * VolumeIO.BlockSize + lyBase;
@@ -421,7 +488,7 @@ namespace Layeron.Big3DArray
                 {
                     var y0 = blockY * VolumeIO.BlockSize;
                     var cols = Math.Min(VolumeIO.BlockSize, Y - y0);
-                    var block = blocks[blockX + BlocksX * (blockY + BlocksY * blockZ)];
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
                     for (var lz = 0; lz < rows; lz++)
                     {
                         var zBase = lz * VolumeIO.BlockSize * VolumeIO.BlockSize;
@@ -435,8 +502,8 @@ namespace Layeron.Big3DArray
 
         protected sealed override void WriteBlocks(BinaryWriter writer)
         {
-            for (var i = 0; i < blocks.Length; i++)
-                VolumeIO.WriteBlock(writer, blocks[i]);
+            for (var i = 0; i < BlockSpanCount; i++)
+                VolumeIO.WriteBlock(writer, BlockSpan(i));
         }
 
         internal static T[][] ReadBlocks(BinaryReader reader, int blockCount)
@@ -460,6 +527,46 @@ namespace Layeron.Big3DArray
 
         internal Big3DArray(int x, int y, int z, T[][] blocks) : base(x, y, z, blocks)
         {
+        }
+
+        /// <summary>
+        /// Build a volume from already-materialized storage blocks (x-fastest block order, each block
+        /// laid out z - y - x). This is the load path for SQLite and other block-oriented containers,
+        /// which read one complete 64^3 block array at a time and hand ownership over without an
+        /// extra copy or slice-by-slice fill.
+        /// </summary>
+        public static Big3DArray<T> FromBlocks(int x, int y, int z, T[][] blocks)
+        {
+            if (x <= 0 || y <= 0 || z <= 0)
+                throw new ArgumentOutOfRangeException(nameof(x), "Dimensions must be positive.");
+            ArgumentNullException.ThrowIfNull(blocks);
+
+            var blocksX = (x + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var blocksY = (y + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var blocksZ = (z + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            var expected = blocksX * blocksY * blocksZ;
+
+            if (blocks.Length != expected)
+            {
+                throw new ArgumentException(
+                    $"Expected {expected} blocks for {x}x{y}x{z}, got {blocks.Length}.",
+                    nameof(blocks));
+            }
+
+            for (var i = 0; i < blocks.Length; i++)
+            {
+                if (blocks[i] is null)
+                    throw new ArgumentException($"Block {i} is null.", nameof(blocks));
+                if (blocks[i].Length != ReadonlyBig3DArray.BlockVolumeElements)
+                {
+                    throw new ArgumentException(
+                        $"Block {i} has {blocks[i].Length} elements; expected " +
+                        $"{ReadonlyBig3DArray.BlockVolumeElements}.",
+                        nameof(blocks));
+                }
+            }
+
+            return new Big3DArray<T>(x, y, z, blocks);
         }
 
         public new T this[int x, int y, int z]

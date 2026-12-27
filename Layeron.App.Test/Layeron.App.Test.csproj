@@ -1,0 +1,26 @@
+<Project Sdk="MSTest.Sdk/4.5.3">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseVSTest>true</UseVSTest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aprillz.MewUI.Headless" Version="0.23.0" />
+    <PackageReference Include="Aprillz.MewUI.Backend.Gdi" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.X11" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.MacOS" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Layeron.App\Layeron.App.csproj" />
+    <ProjectReference Include="..\Layeron.Core\Layeron.Core.csproj" />
+    <ProjectReference Include="..\Layeron.Contracts\Layeron.Contracts.csproj" />
+    <ProjectReference Include="..\Layeron.Storage.Sqlite\Layeron.Storage.Sqlite.csproj" />
+    <ProjectReference Include="..\Layeron.Big3DArray\Layeron.Big3DArray.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="MSTest.Sdk/4.5.3">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseVSTest>true</UseVSTest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Layeron.Contracts\Layeron.Contracts.csproj" />
+    <ProjectReference Include="..\Layeron.Big3DArray\Layeron.Big3DArray.csproj" />
+  </ItemGroup>
+
+</Project>

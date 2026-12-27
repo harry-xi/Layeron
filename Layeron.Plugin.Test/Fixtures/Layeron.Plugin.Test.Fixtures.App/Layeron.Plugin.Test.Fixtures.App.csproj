@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Layeron.Plugin\Layeron.Plugin.csproj" Private="false" />
+    <ProjectReference Include="..\Layeron.Plugin.Test.Fixtures.Contracts\Layeron.Plugin.Test.Fixtures.Contracts.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="LayeronPluginId" Value="test.app" />
+    <AssemblyMetadata Include="LayeronPluginName" Value="Test Application Plugin" />
+    <AssemblyMetadata Include="LayeronPluginVersion" Value="1.0.0" />
+    <AssemblyMetadata Include="LayeronPluginApiVersion" Value="1.0" />
+    <AssemblyMetadata Include="LayeronPluginLifetime" Value="app" />
+    <AssemblyMetadata Include="LayeronPluginContracts" Value="Layeron.Plugin.Test.Fixtures.Contracts" />
+  </ItemGroup>
+
+</Project>

@@ -5,6 +5,16 @@ using System.Runtime.InteropServices;
 
 namespace Layeron.Big3DArray
 {
+    /// <summary>Header of a serialized bitmap stream (compressed or legacy raw).</summary>
+    public sealed record Big3DBitMapFileHeader(
+        int SizeX,
+        int SizeY,
+        int SizeZ,
+        int BlocksX,
+        int BlocksY,
+        int BlocksZ,
+        bool IsCompressed);
+
     /// <summary>
     /// A large 3D bitmap stored in blocks of 64*64*64 bits.
     /// Total dimensions are fixed at construction time.
@@ -711,6 +721,49 @@ namespace Layeron.Big3DArray
 
         public static Big3DBitMap LoadStream(Stream stream)
         {
+            var (body, header, ownsBody) = OpenBody(stream);
+            try
+            {
+                return ReadBody(body, header);
+            }
+            finally
+            {
+                if (ownsBody)
+                    body.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Reads and validates the dimensions of a serialized bitmap stream without loading its
+        /// blocks. Accepts both the compressed and legacy raw layouts. The caller keeps ownership
+        /// of <paramref name="stream"/>.
+        /// </summary>
+        public static Big3DBitMapFileHeader PeekHeader(Stream stream)
+        {
+            var (body, header, ownsBody) = OpenBody(stream);
+            try
+            {
+                var (sizeX, sizeY, sizeZ) = ReadDimensions(header);
+                var blocksX = (int)((sizeX + (long)BlockSize - 1) / BlockSize);
+                var blocksY = (int)((sizeY + (long)BlockSize - 1) / BlockSize);
+                var blocksZ = (int)((sizeZ + (long)BlockSize - 1) / BlockSize);
+                if (blocksX <= 0 || blocksY <= 0 || blocksZ <= 0 ||
+                    checked((long)blocksX * blocksY * blocksZ) > int.MaxValue)
+                {
+                    throw new InvalidDataException("Bitmap contains too many blocks.");
+                }
+                return new Big3DBitMapFileHeader(
+                    sizeX, sizeY, sizeZ, blocksX, blocksY, blocksZ, ownsBody);
+            }
+            finally
+            {
+                if (ownsBody)
+                    body.Dispose();
+            }
+        }
+
+        private static (Stream Body, byte[] Header, bool OwnsBody) OpenBody(Stream stream)
+        {
             // The first 4 bytes are either the compressed marker (the gzip stream follows) or the
             // start of a legacy uncompressed stream, whose remaining 8 header bytes follow.
             Span<byte> header = stackalloc byte[12];
@@ -718,20 +771,37 @@ namespace Layeron.Big3DArray
 
             if (header[..4].SequenceEqual(CompressedMagic))
             {
-                using var gz = new GZipStream(stream, CompressionMode.Decompress, leaveOpen: true);
-                gz.ReadExactly(header);
-                return ReadBody(gz, header);
+                var gz = new GZipStream(stream, CompressionMode.Decompress, leaveOpen: true);
+                try
+                {
+                    gz.ReadExactly(header);
+                }
+                catch
+                {
+                    gz.Dispose();
+                    throw;
+                }
+                return (gz, header.ToArray(), true);
             }
 
             stream.ReadExactly(header[4..]);
-            return ReadBody(stream, header);
+            return (stream, header.ToArray(), false);
         }
 
-        private static Big3DBitMap ReadBody(Stream stream, ReadOnlySpan<byte> header)
+        private static (int X, int Y, int Z) ReadDimensions(ReadOnlySpan<byte> header)
         {
             var sizeX = BinaryPrimitives.ReadInt32LittleEndian(header[..4]);
             var sizeY = BinaryPrimitives.ReadInt32LittleEndian(header[4..8]);
             var sizeZ = BinaryPrimitives.ReadInt32LittleEndian(header[8..12]);
+            if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0)
+                throw new InvalidDataException(
+                    $"Invalid bitmap dimensions {sizeX}x{sizeY}x{sizeZ}; dimensions must be positive.");
+            return (sizeX, sizeY, sizeZ);
+        }
+
+        private static Big3DBitMap ReadBody(Stream stream, ReadOnlySpan<byte> header)
+        {
+            var (sizeX, sizeY, sizeZ) = ReadDimensions(header);
 
             var bitmap = new Big3DBitMap(sizeX, sizeY, sizeZ);
             var payload = new byte[PackedBlockBytes];

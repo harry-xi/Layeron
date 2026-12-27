@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="layeron-title">
+  <title id="layeron-title">Layeron</title>
+  <path id="layer-bottom" fill="#3B82F6" d="M 5 38.05 L 32 51.55 L 59 38.05 L 59 44.85 L 32 58.35 L 5 44.85 Z"/>
+  <path id="layer-middle" fill="#8B5CF6" d="M 5 27.95 L 32 41.45 L 59 27.95 L 59 34.75 L 32 48.25 L 5 34.75 Z"/>
+  <path id="layer-top-side" fill="#06B6D4" d="M 5 19.15 L 32 32.65 L 59 19.15 L 59 24.65 L 32 38.15 L 5 24.65 Z"/>
+  <path id="layer-top-face" fill="#22D3EE" fill-rule="evenodd" d="M 32 5.65 L 59 19.15 L 32 32.65 L 5 19.15 Z M 32 13.15 L 44 19.15 L 32 25.15 L 20 19.15 Z"/>
+</svg>

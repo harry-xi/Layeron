@@ -8,6 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Layeron.App</RootNamespace>
     <AssemblyName>Layeron.App</AssemblyName>
+    <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,14 +17,26 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="Assets\icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Locales\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Layeron.Big3DArray\Layeron.Big3DArray.csproj" />
     <ProjectReference Include="..\Layeron.Contracts\Layeron.Contracts.csproj" />
     <ProjectReference Include="..\Layeron.Contracts.UI\Layeron.Contracts.UI.csproj" />
     <ProjectReference Include="..\Layeron.Core\Layeron.Core.csproj" />
+    <ProjectReference Include="..\Layeron.Localization\Layeron.Localization.csproj" />
     <ProjectReference Include="..\Layeron.Plugin\Layeron.Plugin.csproj" />
     <ProjectReference Include="..\Layeron.Storage.Sqlite\Layeron.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\Layeron.Mew3D\src\Layeron.Mew3D\Layeron.Mew3D.csproj" />
     <ProjectReference Include="..\Layeron.Mew3D\src\Layeron.Mew3D.Windows\Layeron.Mew3D.Windows.csproj" />
+    <!-- Build-order only: the localization extraction/validation tool runs after this project builds. -->
+    <ProjectReference Include="..\Layeron.Localization.Tool\Layeron.Localization.Tool.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
+
+  <Target Name="ValidateLocalizationSources" AfterTargets="Build">
+    <Exec Command="dotnet &quot;$(MSBuildThisFileDirectory)..\Layeron.Localization.Tool\bin\$(Configuration)\$(TargetFramework)\Layeron.Localization.Tool.dll&quot; --root &quot;$(MSBuildThisFileDirectory)..&quot; --check &quot;$(MSBuildThisFileDirectory)Locales\zh-CN.json&quot;" />
+  </Target>
 
 </Project>

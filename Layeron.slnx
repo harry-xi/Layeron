@@ -1,13 +1,21 @@
 <Solution>
   <Project Path="Layeron.App/Layeron.App.csproj" />
+  <Project Path="Layeron.App.Test/Layeron.App.Test.csproj" />
   <Project Path="Layeron.Big3DArray/Layeron.Big3DArray.csproj" />
   <Project Path="Layeron.Big3DArray.Test/Layeron.Big3DArray.Test.csproj" />
   <Project Path="Layeron.Big3DArray.Bench/Layeron.Big3DArray.Bench.csproj" />
   <Project Path="Layeron.Contracts/Layeron.Contracts.csproj" />
+  <Project Path="Layeron.Contracts.Test/Layeron.Contracts.Test.csproj" />
   <Project Path="Layeron.Contracts.UI/Layeron.Contracts.UI.csproj" />
   <Project Path="Layeron.Core/Layeron.Core.csproj" />
+  <Project Path="Layeron.Localization/Layeron.Localization.csproj" />
+  <Project Path="Layeron.Localization.Tool/Layeron.Localization.Tool.csproj" />
+  <Project Path="Layeron.Localization.Test/Layeron.Localization.Test.csproj" />
+  <Project Path="Layeron.Core.Test/Layeron.Core.Test.csproj" />
   <Project Path="Layeron.Plugin/Layeron.Plugin.csproj" />
+  <Project Path="Layeron.Plugin.Test/Layeron.Plugin.Test.csproj" />
   <Project Path="Layeron.Storage.Sqlite/Layeron.Storage.Sqlite.csproj" />
+  <Project Path="Layeron.Storage.Sqlite.Test/Layeron.Storage.Sqlite.Test.csproj" />
   <Project Path="Layeron.Mew3D/src/Layeron.Mew3D/Layeron.Mew3D.csproj" />
   <Project Path="Layeron.Mew3D/src/Layeron.Mew3D.Windows/Layeron.Mew3D.Windows.csproj" />
 </Solution>

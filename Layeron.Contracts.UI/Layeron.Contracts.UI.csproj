@@ -10,6 +10,8 @@
   <ItemGroup>
     <PackageReference Include="Aprillz.MewUI.Core" Version="0.23.0" />
     <ProjectReference Include="..\Layeron.Contracts\Layeron.Contracts.csproj" />
+    <ProjectReference Include="..\Layeron.Localization\Layeron.Localization.csproj" />
+    <ProjectReference Include="..\Layeron.Plugin\Layeron.Plugin.csproj" />
   </ItemGroup>
 
 </Project>

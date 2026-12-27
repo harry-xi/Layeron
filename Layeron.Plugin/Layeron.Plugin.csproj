@@ -1,10 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    The plugin system library. It knows nothing about the host application, sample plugins or any
+    UI framework, so it can be referenced by the real application without dragging scenarios along.
+  -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
     <RootNamespace>Layeron.Plugin</RootNamespace>
+    <AssemblyName>Layeron.Plugin</AssemblyName>
   </PropertyGroup>
 
 </Project>

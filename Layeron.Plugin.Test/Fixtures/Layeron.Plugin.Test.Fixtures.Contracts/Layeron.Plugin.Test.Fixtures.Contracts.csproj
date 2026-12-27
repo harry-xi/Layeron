@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Layeron.Plugin\Layeron.Plugin.csproj" Private="false" />
+  </ItemGroup>
+
+  <!-- Deploy the plugin-published contract into the test host's shared contract directory. -->
+  <Target Name="DeploySharedContract" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)"
+          DestinationFolder="..\..\bin\$(Configuration)\$(TargetFramework)\plugins.shared"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

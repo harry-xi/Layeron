@@ -1,0 +1,34 @@
+<Project Sdk="MSTest.Sdk/4.5.3">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseVSTest>true</UseVSTest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Fixture plugin projects live below this folder; they are built as independent assemblies. -->
+    <Compile Remove="Fixtures\**\*.cs" />
+    <None Remove="Fixtures\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Layeron.Plugin\Layeron.Plugin.csproj" />
+    <!-- Fixture assemblies are loaded at runtime, never referenced by the test code. -->
+    <ProjectReference Include="Fixtures\Layeron.Plugin.Test.Fixtures.App\Layeron.Plugin.Test.Fixtures.App.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="Fixtures\Layeron.Plugin.Test.Fixtures.Consumer\Layeron.Plugin.Test.Fixtures.Consumer.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="Fixtures\Layeron.Plugin.Test.Fixtures.Rogue\Layeron.Plugin.Test.Fixtures.Rogue.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyPluginFixtures" AfterTargets="Build">
+    <ItemGroup>
+      <FixturePlugin Include="$(MSBuildProjectDirectory)\Fixtures\Layeron.Plugin.Test.Fixtures.App\bin\$(Configuration)\$(TargetFramework)\Layeron.Plugin.Test.Fixtures.App.dll" />
+      <FixturePlugin Include="$(MSBuildProjectDirectory)\Fixtures\Layeron.Plugin.Test.Fixtures.Consumer\bin\$(Configuration)\$(TargetFramework)\Layeron.Plugin.Test.Fixtures.Consumer.dll" />
+      <FixturePlugin Include="$(MSBuildProjectDirectory)\Fixtures\Layeron.Plugin.Test.Fixtures.Rogue\bin\$(Configuration)\$(TargetFramework)\Layeron.Plugin.Test.Fixtures.Rogue.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FixturePlugin)" DestinationFolder="$(OutputPath)plugins" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

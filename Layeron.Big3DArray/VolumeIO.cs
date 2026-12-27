@@ -45,9 +45,9 @@ namespace Layeron.Big3DArray
         /// <summary>
         /// Write one block of <typeparamref name="T"/> elements to the writer as raw bytes.
         /// </summary>
-        internal static void WriteBlock<T>(BinaryWriter writer, T[] block) where T : unmanaged
+        internal static void WriteBlock<T>(BinaryWriter writer, ReadOnlySpan<T> block) where T : unmanaged
         {
-            writer.Write(MemoryMarshal.AsBytes<T>(block));
+            writer.Write(MemoryMarshal.AsBytes(block));
         }
     }
 
@@ -109,14 +109,25 @@ namespace Layeron.Big3DArray
             if (!Enum.IsDefined(elementType))
                 throw new InvalidDataException($"Unsupported data format: unknown element type {(int)elementType}.");
 
-            return new VolumeHeader(
-                elementType,
-                BinaryPrimitives.ReadInt32LittleEndian(header[9..]),
-                BinaryPrimitives.ReadInt32LittleEndian(header[13..]),
-                BinaryPrimitives.ReadInt32LittleEndian(header[17..]),
-                BinaryPrimitives.ReadInt32LittleEndian(header[21..]),
-                BinaryPrimitives.ReadInt32LittleEndian(header[25..]),
-                BinaryPrimitives.ReadInt32LittleEndian(header[29..]));
+            var x = BinaryPrimitives.ReadInt32LittleEndian(header[9..]);
+            var y = BinaryPrimitives.ReadInt32LittleEndian(header[13..]);
+            var z = BinaryPrimitives.ReadInt32LittleEndian(header[17..]);
+            var blocksX = BinaryPrimitives.ReadInt32LittleEndian(header[21..]);
+            var blocksY = BinaryPrimitives.ReadInt32LittleEndian(header[25..]);
+            var blocksZ = BinaryPrimitives.ReadInt32LittleEndian(header[29..]);
+
+            if (x <= 0 || y <= 0 || z <= 0)
+                throw new InvalidDataException($"Unsupported data format: invalid dimensions {x}x{y}x{z}.");
+            if (blocksX != (int)((x + 63L) / VolumeIO.BlockSize) ||
+                blocksY != (int)((y + 63L) / VolumeIO.BlockSize) ||
+                blocksZ != (int)((z + 63L) / VolumeIO.BlockSize))
+            {
+                throw new InvalidDataException(
+                    $"Unsupported data format: block grid {blocksX}x{blocksY}x{blocksZ} " +
+                    $"does not match dimensions {x}x{y}x{z}.");
+            }
+
+            return new VolumeHeader(elementType, x, y, z, blocksX, blocksY, blocksZ);
         }
     }
 }

@@ -25,6 +25,9 @@ Thumbs.db
 ## Logs
 *.log
 
+## Local synthetic test data (not committed)
+LocalTestData/
+
 ## SixLabors license (machine-specific license key)
 sixlabors.lic
 
