@@ -2,8 +2,10 @@ using System.Numerics;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Rendering;
+using Aprillz.MewUI.Text;
 using Layeron.App.Input;
 using Layeron.App.Settings;
+using Layeron.App.Tools.Editing;
 using Layeron.App.ViewModels;
 using Layeron.Big3DArray;
 using Layeron.Contracts;
@@ -24,6 +26,10 @@ public sealed class SliceViewControl : FrameworkElement
     private readonly WindowInputStateTracker? _inputState;
     private readonly ISettingsSection<ViewSettings>? _viewSettings;
     private readonly IMaskService? _masks;
+    private readonly SliceToolHost? _toolHost;
+    private bool _toolDragActive;
+    private MouseButton _toolDragButton;
+    private int _lastBitmapVersion;
     private readonly Dictionary<long, (IMask Mask, Big3DBitMap Bitmap)> _maskBitmaps = [];
     private readonly Dictionary<long, IMask> _pendingMaskLoads = [];
     private readonly ulong[] _maskBlockWords = new ulong[Big3DBitMap.BlockWordCount];
@@ -50,6 +56,11 @@ public sealed class SliceViewControl : FrameworkElement
     private int _renderedSlice = -1;
     private bool _renderedCurveMode;
     private DisplayCurve? _renderedCurve;
+    private uint[]? _basePixels;
+    private ReadonlyBig3DArray? _baseVolume;
+    private int _baseSlice = -1;
+    private bool _baseCurveMode;
+    private DisplayCurve? _baseCurve;
     private bool _lastPhysicalMode;
     private ReadonlyBig3DArray? _lastVolume;
     private VolumeMetadata? _lastMetadata;
@@ -60,7 +71,8 @@ public sealed class SliceViewControl : FrameworkElement
         InputBindingService inputBindings,
         WindowInputStateTracker? inputState = null,
         ISettingsSection<ViewSettings>? viewSettings = null,
-        IMaskService? masks = null)
+        IMaskService? masks = null,
+        SliceToolHost? toolHost = null)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _orientation = orientation;
@@ -68,6 +80,7 @@ public sealed class SliceViewControl : FrameworkElement
         _inputState = inputState;
         _viewSettings = viewSettings;
         _masks = masks;
+        _toolHost = toolHost;
         Focusable = true;
         _lastPhysicalMode = _state.PhysicalMode;
         _lastVolume = _state.Volume;
@@ -84,6 +97,14 @@ public sealed class SliceViewControl : FrameworkElement
             _masks.Changed += OnMasksChanged;
             SyncMasks();
         }
+        if (_toolHost is not null)
+        {
+            _toolHost.VisualChanged += OnToolVisualChanged;
+            _toolHost.ActiveToolChanged += OnToolChanged;
+            _toolHost.OptionsChanged += OnToolOptionsChanged;
+            _lastBitmapVersion = _toolHost.BitmapVersion;
+            UpdateCursor();
+        }
     }
 
     public event Action<string>? InfoChanged;
@@ -99,6 +120,20 @@ public sealed class SliceViewControl : FrameworkElement
     /// </summary>
     public bool TryHandleKeyDown(KeyEventArgs e)
     {
+        if (_toolHost is { HasActiveTool: true })
+        {
+            if (e.Key == Key.Escape)
+            {
+                _toolHost.HandleKey(SliceToolKey.Escape);
+                return true;
+            }
+            if (e.Key == Key.Enter)
+            {
+                _toolHost.HandleKey(SliceToolKey.Enter);
+                return true;
+            }
+        }
+
         if (!_inputBindings.TryMatchKeyPress(SliceInput.Context, e.Key, e.Modifiers, out var match))
             return false;
 
@@ -231,6 +266,9 @@ public sealed class SliceViewControl : FrameworkElement
                         context.DrawLine(new Point(crossX, drawRect.Y), new Point(crossX, drawRect.Bottom), crossColor, 1);
                     if (crossY >= drawRect.Y && crossY <= drawRect.Bottom)
                         context.DrawLine(new Point(drawRect.X, crossY), new Point(drawRect.Right, crossY), crossColor, 1);
+
+                    DrawToolOverlay(context, bounds);
+                    DrawBrushRangePreview(context, bounds);
                 }
             }
 
@@ -306,6 +344,46 @@ public sealed class SliceViewControl : FrameworkElement
             return;
 
         var action = ResolveAction(trigger.Value);
+        if (action is null && e.Button == MouseButton.Left && _toolHost is { HasActiveTool: true })
+            action = SliceInput.Pan;
+
+        // An active tool owns the left button unless the pan modifier is held; right click is used
+        // by the magnetic lasso while it has a pending chain, otherwise it remains crosshair.
+        var panHeld = _inputState?.HeldKeys.Contains(Key.Space) == true;
+        if (_toolHost is { HasActiveTool: true } && e.Button == MouseButton.Left && !panHeld &&
+            ScreenToPlane(_mousePosition, out var toolU, out var toolV))
+        {
+            _toolDragActive = true;
+            _toolDragButton = e.Button;
+            if (FindVisualRoot() is Window toolWindow)
+                toolWindow.CaptureMouse(this, OnMouseCaptureLost);
+            _toolHost.HandlePointer(
+                _orientation,
+                SlicePointerPhase.Press,
+                toolU,
+                toolV,
+                SliceToolHost.ModifiersOf(e.Modifiers),
+                e.ClickCount);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
+        if (_toolHost is { HasActiveTool: true, WantsSecondaryPress: true } && e.Button == MouseButton.Right &&
+            ScreenToPlane(_mousePosition, out var secondaryU, out var secondaryV))
+        {
+            _toolHost.HandlePointer(
+                _orientation,
+                SlicePointerPhase.SecondaryPress,
+                secondaryU,
+                secondaryV,
+                SliceToolHost.ModifiersOf(e.Modifiers),
+                e.ClickCount);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (action is null)
             return;
 
@@ -344,12 +422,40 @@ public sealed class SliceViewControl : FrameworkElement
         _currentModifiers = e.Modifiers;
         _mousePosition = e.GetPosition(this);
         _pointerInside = true;
+        UpdateCursor();
+
+        if (_toolDragActive && _toolHost is not null)
+        {
+            if (ScreenToPlaneClamped(_mousePosition, out var u, out var v))
+            {
+                _toolHost.HandlePointer(
+                    _orientation,
+                    SlicePointerPhase.Move,
+                    u,
+                    v,
+                    SliceToolHost.ModifiersOf(e.Modifiers),
+                    0);
+            }
+            InvalidateVisual();
+            return;
+        }
 
         if (string.Equals(_dragActionId, SliceInput.Pan, StringComparison.Ordinal))
         {
             var pos = _mousePosition;
             _viewport.PanBy(pos.X - _lastPanPoint.X, pos.Y - _lastPanPoint.Y);
             _lastPanPoint = pos;
+        }
+        else if (_toolHost is { HasActiveTool: true } && _dragActionId is null &&
+                 ScreenToPlane(_mousePosition, out var hoverU, out var hoverV))
+        {
+            _toolHost.HandlePointer(
+                _orientation,
+                SlicePointerPhase.Hover,
+                hoverU,
+                hoverV,
+                SliceToolHost.ModifiersOf(e.Modifiers),
+                0);
         }
 
         InvalidateVisual();
@@ -359,6 +465,21 @@ public sealed class SliceViewControl : FrameworkElement
     {
         base.OnMouseUp(e);
         _currentModifiers = e.Modifiers;
+
+        if (_toolDragActive && _toolDragButton == e.Button && _toolHost is not null)
+        {
+            if (ScreenToPlaneClamped(_mousePosition, out var u, out var v))
+            {
+                _toolHost.HandlePointer(
+                    _orientation,
+                    SlicePointerPhase.Release,
+                    u,
+                    v,
+                    SliceToolHost.ModifiersOf(e.Modifiers),
+                    e.ClickCount);
+            }
+            _toolDragActive = false;
+        }
 
         if (_dragButton is { } dragButton && e.Button == dragButton)
             EndDrag();
@@ -375,12 +496,16 @@ public sealed class SliceViewControl : FrameworkElement
         _pointerInside = true;
         _currentModifiers = e.Modifiers;
         _mousePosition = e.GetPosition(this);
+        UpdateCursor();
+        InvalidateVisual();
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
         _pointerInside = false;
+        UpdateCursor();
+        InvalidateVisual();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -399,6 +524,11 @@ public sealed class SliceViewControl : FrameworkElement
 
     private void OnMouseCaptureLost()
     {
+        if (_toolDragActive)
+        {
+            _toolDragActive = false;
+            _toolHost?.HandleKey(SliceToolKey.Escape);
+        }
         EndDrag();
         InvalidateVisual();
     }
@@ -447,8 +577,16 @@ public sealed class SliceViewControl : FrameworkElement
             _viewSettings.Changed -= OnViewSettingsChanged;
         if (_masks is not null)
             _masks.Changed -= OnMasksChanged;
+        if (_toolHost is not null)
+        {
+            _toolHost.VisualChanged -= OnToolVisualChanged;
+            _toolHost.ActiveToolChanged -= OnToolChanged;
+            _toolHost.OptionsChanged -= OnToolOptionsChanged;
+        }
         _maskBitmaps.Clear();
         _pendingMaskLoads.Clear();
+        _basePixels = null;
+        _baseVolume = null;
 
         _dragActionId = null;
         _dragButton = null;
@@ -471,6 +609,7 @@ public sealed class SliceViewControl : FrameworkElement
         // a zoomed-in view keeps its zoom and pan.
         if (_viewport.TryAutoFit())
             InfoChanged?.Invoke(Describe());
+        UpdateCursor();
         InvalidateVisual();
     }
 
@@ -501,6 +640,7 @@ public sealed class SliceViewControl : FrameworkElement
 
         if (BitmapNeedsRebuild())
             RebuildBitmap();
+        UpdateCursor();
         InvalidateVisual();
         InfoChanged?.Invoke(Describe());
     }
@@ -543,6 +683,147 @@ public sealed class SliceViewControl : FrameworkElement
         return true;
     }
 
+    private bool ScreenToPlaneClamped(Point screenPos, out float u, out float v)
+    {
+        u = 0;
+        v = 0;
+        if (_imageRect.Width <= 0 || _imageRect.Height <= 0 || _scaleX <= 1e-6 || _scaleY <= 1e-6)
+            return false;
+        var width = _state.PlaneWidth(_orientation);
+        var height = _state.PlaneHeight(_orientation);
+        double fu = (screenPos.X - _imageRect.X) / _scaleX - 0.5;
+        double fv = (screenPos.Y - _imageRect.Y) / _scaleY - 0.5;
+        u = (float)Math.Clamp(fu, -0.5, width - 0.5);
+        v = (float)Math.Clamp(fv, -0.5, height - 0.5);
+        return true;
+    }
+
+    private void OnToolVisualChanged(object? sender, EventArgs e) => PostToUi(() =>
+    {
+        if (_toolHost is not null && _toolHost.BitmapVersion != _lastBitmapVersion)
+            RebuildAndPaint();
+        else
+            InvalidateVisual();
+    });
+
+    private void OnToolChanged(object? sender, EventArgs e)
+    {
+        UpdateCursor();
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Disc tools draw their own pixel-accurate range ring, so over the image the OS pointer is
+    /// hidden and replaced by that ring instead of showing both.
+    /// </summary>
+    private void UpdateCursor()
+    {
+        if (_toolHost is null || !_toolHost.HasActiveTool)
+        {
+            Cursor = null;
+            return;
+        }
+
+        if (_toolHost.ActiveTool?.Descriptor.Cursor == SliceCursor.Disc &&
+            _pointerInside &&
+            ScreenToPlane(_mousePosition, out _, out _))
+        {
+            Cursor = CursorType.None;
+            return;
+        }
+
+        Cursor = CursorType.Cross;
+    }
+
+    private void OnToolOptionsChanged(object? sender, EventArgs e) => PostToUi(InvalidateVisual);
+
+    private void DrawBrushRangePreview(IGraphicsContext context, Rect bounds)
+    {
+        if (_toolHost?.ActiveTool?.Descriptor is not { Cursor: SliceCursor.Disc, CursorRadiusOption: { } radiusOption } ||
+            !_pointerInside ||
+            !ScreenToPlane(_mousePosition, out _, out _))
+        {
+            return;
+        }
+
+        var radius = _toolHost.GetNumber(radiusOption);
+        if (radius <= 0 || _scaleX <= 0 || _scaleY <= 0)
+            return;
+
+        var centerX = bounds.X + _mousePosition.X;
+        var centerY = bounds.Y + _mousePosition.Y;
+        var rx = radius * _scaleX;
+        var ry = radius * _scaleY;
+        var rect = new Rect(centerX - rx, centerY - ry, rx * 2, ry * 2);
+        context.FillEllipse(rect, Color.FromArgb(24, 255, 255, 255));
+        context.DrawEllipse(rect, Color.FromArgb(225, 255, 255, 255), 1.5);
+    }
+
+    private void DrawToolOverlay(IGraphicsContext context, Rect bounds)
+    {
+        if (_toolHost is null || _state.Volume is null || _imageRect.Width <= 0)
+            return;
+
+        var slice = _state.PlaneSlice(_orientation);
+        Point ToScreen(SlicePoint point) => new(
+            bounds.X + _imageRect.X + (point.U + 0.5) * _scaleX,
+            bounds.Y + _imageRect.Y + (point.V + 0.5) * _scaleY);
+
+        var overlay = _toolHost.GetOverlay(_orientation, slice);
+        if (overlay is not null)
+        {
+            if (overlay.Path is { Count: > 1 } path)
+            {
+                for (var i = 1; i < path.Count; i++)
+                    context.DrawLine(ToScreen(path[i - 1]), ToScreen(path[i]), Color.FromArgb(235, 235, 235, 235), 1.5);
+            }
+            if (overlay.Points is { Count: > 0 } points)
+            {
+                foreach (var point in points)
+                {
+                    var p = ToScreen(point);
+                    context.FillRectangle(new Rect(p.X - 3, p.Y - 3, 6, 6), Color.FromArgb(240, 235, 235, 235));
+                }
+            }
+        }
+
+        foreach (var marker in _toolHost.GetSeedMarkers(_orientation, slice))
+        {
+            var p = ToScreen(marker.Point);
+            var color = Color.FromArgb(255, 255, 214, 64);
+            context.DrawLine(new Point(p.X - 6, p.Y), new Point(p.X + 6, p.Y), color, 2);
+            context.DrawLine(new Point(p.X, p.Y - 6), new Point(p.X, p.Y + 6), color, 2);
+
+            var label = marker.Number.ToString();
+            var layout = GetMarkerLabelLayout(context, label);
+            var width = layout.MeasuredSize.Width;
+            var height = layout.MeasuredSize.Height;
+            var box = new Rect(p.X + 7, p.Y - height - 4, width + 4, height + 1);
+            context.FillRectangle(box, Color.FromArgb(175, 0, 0, 0));
+            var options = new TextDrawOptions(color, Owner: this);
+            context.Text.Draw(layout, new Point(box.X + 2, box.Y), in options);
+        }
+    }
+
+    private ITextLayout GetMarkerLabelLayout(IGraphicsContext context, string text)
+    {
+        var request = new TextLayoutRequest
+        {
+            Text = text.AsMemory(),
+            Dpi = GetDpi(),
+            Paragraph = new TextParagraphStyle
+            {
+                Wrapping = TextWrapping.NoWrap,
+                Alignment = TextAlignment.Left,
+            },
+            DefaultStyle = new TextRunStyle(ThemeManager.DefaultMetrics.FontFamily, 10),
+        };
+        return GetGraphicsFactory().TextEngine.GetOrCreateLayout(
+            request,
+            TextLayoutCachePolicy.Owner,
+            this);
+    }
+
     private void EnsureBitmap()
     {
         if (_state.Volume is null || _state.Metadata is null)
@@ -561,6 +842,8 @@ public sealed class SliceViewControl : FrameworkElement
         _bitmap = new WriteableBitmap(width, height, clear: false, hasAlpha: false);
         _bitmapWidth = width;
         _bitmapHeight = height;
+        _basePixels = null;
+        _baseVolume = null;
         _image = GetGraphicsFactory().CreateImageView(_bitmap);
         if (BitmapNeedsRebuild())
             RebuildBitmap();
@@ -576,11 +859,46 @@ public sealed class SliceViewControl : FrameworkElement
         if (width <= 0 || height <= 0)
             return;
 
-        using var ctx = _bitmap.LockForWrite();
-        Span<uint> pixels = ctx.PixelsUInt32;
         var volume = _state.Volume;
         var slice = _state.PlaneSlice(_orientation);
+        var pixelCount = width * height;
+        var baseDirty =
+            _basePixels is null ||
+            _basePixels.Length != pixelCount ||
+            !ReferenceEquals(_baseVolume, volume) ||
+            _baseSlice != slice ||
+            _baseCurveMode != _state.CurveMode ||
+            !ReferenceEquals(_baseCurve, _state.Curve);
+        if (baseDirty)
+        {
+            _basePixels = new uint[pixelCount];
+            RenderBasePixels(_basePixels, volume, slice, width, height);
+            _baseVolume = volume;
+            _baseSlice = slice;
+            _baseCurveMode = _state.CurveMode;
+            _baseCurve = _state.Curve;
+        }
 
+        using var ctx = _bitmap.LockForWrite();
+        Span<uint> pixels = ctx.PixelsUInt32;
+        // Mask/brush updates reuse the cached grayscale slice instead of evaluating the display
+        // curve for every pixel on every pointer move.
+        _basePixels.AsSpan(0, pixelCount).CopyTo(pixels);
+
+        RenderMaskOverlays(pixels, width, height, slice);
+        RenderToolPreviews(pixels, width, height, slice);
+
+        _renderedVolume = volume;
+        _renderedSlice = slice;
+        _renderedCurveMode = _state.CurveMode;
+        _renderedCurve = _state.Curve;
+        if (_toolHost is not null)
+            _lastBitmapVersion = _toolHost.BitmapVersion;
+    }
+
+    private void RenderBasePixels(uint[] target, ReadonlyBig3DArray volume, int slice, int width, int height)
+    {
+        Span<uint> pixels = target;
         switch (volume)
         {
             case ReadonlyBig3DArray<byte> v8:
@@ -612,13 +930,6 @@ public sealed class SliceViewControl : FrameworkElement
                 }
                 break;
         }
-
-        RenderMaskOverlays(pixels, width, height, slice);
-
-        _renderedVolume = volume;
-        _renderedSlice = slice;
-        _renderedCurveMode = _state.CurveMode;
-        _renderedCurve = _state.Curve;
     }
 
     private void OnMasksChanged(object? sender, EventArgs e) => PostToUi(SyncMasks);
@@ -753,6 +1064,73 @@ public sealed class SliceViewControl : FrameworkElement
             var green = (uint)((argb >> 8) & 0xFF);
             var blue = (uint)(argb & 0xFF);
             BlendMaskSlice(pixels, width, height, bitmap, slice, red, green, blue, alpha);
+        }
+    }
+
+    private void RenderToolPreviews(Span<uint> pixels, int width, int height, int slice)
+    {
+        if (_toolHost is null || _state.Volume is null)
+            return;
+        var volume = _state.Volume;
+        foreach (var (bitmap, colorArgb) in _toolHost.ExternalPreviews)
+        {
+            if (!bitmap.MatchesDimensions(volume.X, volume.Y, volume.Z))
+                continue;
+            var alpha = (uint)((colorArgb >> 24) & 0xFF);
+            if (alpha == 0)
+                continue;
+            BlendMaskSlice(
+                pixels, width, height, bitmap, slice,
+                (uint)((colorArgb >> 16) & 0xFF),
+                (uint)((colorArgb >> 8) & 0xFF),
+                (uint)(colorArgb & 0xFF),
+                alpha);
+        }
+
+        foreach (var preview in _toolHost.GetSlicePreviews(_orientation, slice))
+        {
+            var colorArgb = preview.ColorArgb;
+            var alpha = (uint)((colorArgb >> 24) & 0xFF);
+            if (alpha == 0)
+                continue;
+            BlendRegion(
+                pixels, width, height, preview.Region,
+                (uint)((colorArgb >> 16) & 0xFF),
+                (uint)((colorArgb >> 8) & 0xFF),
+                (uint)(colorArgb & 0xFF),
+                alpha);
+        }
+
+        var overlay = _toolHost.GetOverlay(_orientation, slice);
+        if (overlay?.Region is { } region)
+        {
+            var colorArgb = _toolHost.NextMaskColor;
+            BlendRegion(
+                pixels, width, height, region,
+                (uint)((colorArgb >> 16) & 0xFF),
+                (uint)((colorArgb >> 8) & 0xFF),
+                (uint)(colorArgb & 0xFF),
+                (uint)((colorArgb >> 24) & 0xFF));
+        }
+    }
+
+    private static void BlendRegion(
+        Span<uint> pixels,
+        int width,
+        int height,
+        bool[,] region,
+        uint red,
+        uint green,
+        uint blue,
+        uint alpha)
+    {
+        if (region.GetLength(0) != height || region.GetLength(1) != width)
+            return;
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
+        {
+            if (region[y, x])
+                BlendPixel(pixels, y * width + x, red, green, blue, alpha);
         }
     }
 

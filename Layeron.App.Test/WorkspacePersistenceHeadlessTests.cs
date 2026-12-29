@@ -7,6 +7,7 @@ using Layeron.App;
 using Layeron.App.Host;
 using Layeron.App.Input;
 using Layeron.App.Settings;
+using Layeron.App.Tools.Editing;
 using Layeron.App.ViewModels;
 using Layeron.Contracts;
 using Layeron.Contracts.UI;
@@ -124,13 +125,15 @@ public sealed class WorkspacePersistenceHeadlessTests
                 Assert.IsNotNull(toolbar);
                 Assert.AreEqual(2, _session.Run(() => toolbar.Bands.Count));
                 Assert.AreEqual(1, _session.Run(() => toolbar.Bands[0].Groups.Count));
-                Assert.AreEqual(2, _session.Run(() => toolbar.Bands[1].Groups.Count));
+                Assert.AreEqual(4, _session.Run(() => toolbar.Bands[1].Groups.Count));
                 Assert.AreEqual(2, _session.Run(() => toolbar.Bands[0].Groups[0].Items.Count),
                     "settings group (theme menu + settings command) must be on the first band");
                 CollectionAssert.AreEqual(
-                    new[] { "workspace", "primary" },
+                    new[] { "workspace", "primary", "mask", "maskParams" },
                     _session.Run(() => toolbar.Bands[1].Groups
-                        .Select(group => group.Items.Count == 2 ? "workspace" : "primary")
+                        .Select(group => group.Items.Count == 1 && group.Items[0] is ToolBarHost
+                            ? (group.Items[0] as ToolBarHost)!.Content is MaskParametersView ? "maskParams" : "mask"
+                            : group.Items.Count == 2 ? "workspace" : "primary")
                         .ToArray()));
 
                 host.CloseWindow();

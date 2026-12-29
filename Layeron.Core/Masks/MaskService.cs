@@ -12,6 +12,9 @@ public sealed class MaskService : IMaskService, IDisposable
 {
     private readonly Lock _gate = new();
     private readonly List<Mask> _masks = [];
+    private readonly Dictionary<long, HashSet<int>> _dirtyBlocks = new();
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private Task _lastSave = Task.CompletedTask;
     private IMaskStore? _store;
     private bool _disposed;
 
@@ -99,6 +102,243 @@ public sealed class MaskService : IMaskService, IDisposable
         return mask;
     }
 
+    /// <summary>
+    /// Creates a new mask whose complete content is <paramref name="bitmap"/> and persists it in one
+    /// step. Used by threshold, region-grow and other whole-volume producers.
+    /// </summary>
+    public async Task<Mask> CreateFromBitmapAsync(
+        string name,
+        Big3DBitMap bitmap,
+        int? colorArgb = null,
+        bool visible = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(bitmap);
+        var normalizedName = NormalizeName(name);
+        var store = RequireStore();
+        var record = await Task.Run(
+            () => store.CreateMask(normalizedName, colorArgb, visible),
+            cancellationToken).ConfigureAwait(false);
+        if (!bitmap.MatchesDimensions(record.DimX, record.DimY, record.DimZ))
+        {
+            try
+            {
+                store.DeleteMask(record.Id);
+            }
+            catch
+            {
+                // Preserve the dimension mismatch as the primary failure.
+            }
+            throw new ArgumentException("Bitmap dimensions do not match the project volume.", nameof(bitmap));
+        }
+
+        var mask = new Mask(record, token => store.LoadMask(record.Id, token), bitmap);
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_store, store))
+                throw new ObjectDisposedException(nameof(MaskService), "The project was closed while creating a mask.");
+            _masks.Add(mask);
+            _dirtyBlocks[record.Id] = Enumerable.Range(0, bitmap.BlocksX * bitmap.BlocksY * bitmap.BlocksZ).ToHashSet();
+        }
+
+        mask.Changed += OnMaskChanged;
+        RaiseChanged();
+        return mask;
+    }
+
+    public bool HasMask(long id)
+    {
+        lock (_gate)
+            return _masks.Any(mask => mask.Id == id);
+    }
+
+    public bool TryGetLoadedBitmap(long id, out Big3DBitMap bitmap)
+    {
+        lock (_gate)
+        {
+            var mask = _masks.FirstOrDefault(candidate => candidate.Id == id);
+            if (mask?.LoadedBitmap is { } loaded)
+            {
+                bitmap = loaded;
+                return true;
+            }
+        }
+
+        bitmap = null!;
+        return false;
+    }
+
+    /// <summary>Raises the content-changed notification without touching persistence.</summary>
+    public void NotifyContentChanged(long id)
+    {
+        Mask mask;
+        lock (_gate)
+            mask = _masks.FirstOrDefault(candidate => candidate.Id == id)
+                ?? throw new KeyNotFoundException($"Mask {id} was not found.");
+        mask.NotifyContentChanged();
+    }
+
+    public bool HasDirtyBlocks
+    {
+        get
+        {
+            lock (_gate)
+                return _dirtyBlocks.Values.Any(blocks => blocks.Count > 0);
+        }
+    }
+
+    /// <summary>
+    /// Marks edited blocks dirty. SQLite is deliberately not touched here: edits stay in memory until
+    /// an explicit save, autosave or project close flushes the dirty set.
+    /// </summary>
+    public Task SaveBlocksAsync(long id, IReadOnlyCollection<int> blockIndices, CancellationToken cancellationToken = default)
+    {
+        if (blockIndices.Count == 0)
+            return Task.CompletedTask;
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_masks.Any(candidate => candidate.Id == id))
+                throw new KeyNotFoundException($"Mask {id} was not found.");
+            if (!_dirtyBlocks.TryGetValue(id, out var dirty))
+                _dirtyBlocks[id] = dirty = [];
+            foreach (var block in blockIndices)
+                dirty.Add(block);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes the current dirty blocks to SQLite. Block words are snapshotted on the calling thread
+    /// (the UI thread) before the background write so later edits cannot race the snapshot. New
+    /// edits made after the snapshot simply mark those blocks dirty again for the next save.
+    /// </summary>
+    public Task SaveDirtyAsync(CancellationToken cancellationToken = default)
+    {
+        IMaskStore? store;
+        var snapshots = new List<(long Id, int[] Blocks, Big3DBitMap Snapshot)>();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            store = _store;
+            if (store is null)
+                return _lastSave;
+
+            var words = new ulong[Big3DBitMap.BlockWordCount];
+            foreach (var (id, dirty) in _dirtyBlocks)
+            {
+                if (dirty.Count == 0)
+                    continue;
+                var mask = _masks.FirstOrDefault(candidate => candidate.Id == id);
+                var live = mask?.LoadedBitmap;
+                if (live is null)
+                    continue;
+
+                var blocks = dirty.ToArray();
+                dirty.Clear();
+                var snapshot = new Big3DBitMap(live.SizeX, live.SizeY, live.SizeZ);
+                foreach (var blockIndex in blocks)
+                {
+                    var bz = blockIndex / (live.BlocksX * live.BlocksY);
+                    var rest = blockIndex - bz * live.BlocksX * live.BlocksY;
+                    var by = rest / live.BlocksX;
+                    var bx = rest - by * live.BlocksX;
+                    live.CopyBlockPacked(bx, by, bz, words);
+                    snapshot.SetBlockPacked(bx, by, bz, words);
+                }
+                snapshots.Add((id, blocks, snapshot));
+            }
+        }
+
+        if (snapshots.Count == 0)
+            return _lastSave;
+
+        var previous = _lastSave;
+        _lastSave = Task.Run(async () =>
+        {
+            await _saveGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                try
+                {
+                    await previous.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // A failed earlier save must not prevent the current dirty snapshot from writing.
+                }
+
+                foreach (var snapshot in snapshots)
+                    store.SaveMaskBlocks(snapshot.Id, snapshot.Blocks, snapshot.Snapshot, cancellationToken);
+            }
+            catch
+            {
+                // Put unsaved blocks back so the next explicit save/autosave can retry them.
+                lock (_gate)
+                {
+                    if (!_disposed)
+                    {
+                        foreach (var snapshot in snapshots)
+                        {
+                            if (!_masks.Any(candidate => candidate.Id == snapshot.Id))
+                                continue;
+                            if (!_dirtyBlocks.TryGetValue(snapshot.Id, out var dirty))
+                                _dirtyBlocks[snapshot.Id] = dirty = [];
+                            foreach (var block in snapshot.Blocks)
+                                dirty.Add(block);
+                        }
+                    }
+                }
+                throw;
+            }
+            finally
+            {
+                _saveGate.Release();
+            }
+        }, CancellationToken.None);
+        return _lastSave;
+    }
+
+    /// <summary>Flushes every dirty mask block and waits for the queued SQLite writes to finish.</summary>
+    public async Task FlushSavesAsync(CancellationToken cancellationToken = default)
+    {
+        var save = SaveDirtyAsync(cancellationToken);
+        await save.ConfigureAwait(false);
+    }
+
+    /// <summary>Applies the before or after side of a block edit and marks the touched blocks dirty.</summary>
+    public async Task ApplyBlockEditAsync(MaskBlockEdit edit, bool useAfter, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        Big3DBitMap bitmap;
+        lock (_gate)
+        {
+            var mask = _masks.FirstOrDefault(candidate => candidate.Id == edit.MaskId)
+                ?? throw new KeyNotFoundException($"Mask {edit.MaskId} was not found.");
+            bitmap = mask.LoadedBitmap
+                ?? throw new InvalidOperationException($"Mask {edit.MaskId} is not loaded.");
+        }
+
+        var words = new ulong[Big3DBitMap.BlockWordCount];
+        foreach (var delta in edit.Blocks)
+        {
+            var source = useAfter ? delta.After : delta.Before;
+            if (source.Length != words.Length)
+                throw new InvalidDataException("Mask block delta has an unexpected word count.");
+            var bz = delta.BlockIndex / (bitmap.BlocksX * bitmap.BlocksY);
+            var rest = delta.BlockIndex - bz * bitmap.BlocksX * bitmap.BlocksY;
+            var by = rest / bitmap.BlocksX;
+            var bx = rest - by * bitmap.BlocksX;
+            source.CopyTo(words, 0);
+            bitmap.SetBlockPacked(bx, by, bz, words);
+        }
+
+        NotifyContentChanged(edit.MaskId);
+        await SaveBlocksAsync(edit.MaskId, edit.Blocks.Select(delta => delta.BlockIndex).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task RenameAsync(long id, string name, CancellationToken cancellationToken = default)
     {
         var normalizedName = NormalizeName(name);
@@ -158,7 +398,10 @@ public sealed class MaskService : IMaskService, IDisposable
         await Task.Run(() => store.DeleteMask(id), cancellationToken).ConfigureAwait(false);
 
         lock (_gate)
+        {
             _masks.Remove(mask);
+            _dirtyBlocks.Remove(id);
+        }
 
         mask.Changed -= OnMaskChanged;
         mask.Dispose();
@@ -176,6 +419,7 @@ public sealed class MaskService : IMaskService, IDisposable
         {
             masks = [.. _masks];
             _masks.Clear();
+            _dirtyBlocks.Clear();
             _store = null;
         }
 

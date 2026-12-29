@@ -27,6 +27,21 @@ public static class AppIcons
     public static readonly IconTemplate Settings = Create(SettingsGlyph);
     public static readonly IconTemplate Exit = Create(SignOut);
 
+    // Mask editing tool icons (compact 24-grid silhouettes).
+    public static readonly IconTemplate Brush = Create("M4 20 C5 17 5 15 8 14 L16 6 C17 5 19 5 20 6 C21 7 21 9 20 10 L12 18 C11 21 9 21 4 20 Z");
+    public static readonly IconTemplate Eraser = Create("M3 16 L12 5 C13 4 14 4 15 5 L20 10 C21 11 21 12 20 13 L12 21 H7 L3 17 Z");
+    public static readonly IconTemplate MaskRegionGrow = Create("M3 3 H10 V10 H3 Z M14 5 H21 V12 H14 Z M8 12 H15 V19 H8 Z");
+    public static readonly IconTemplate LocalGrow = Create("M10 10 H14 V14 H10 Z M4 9 H8 V15 H4 Z M16 9 H20 V15 H16 Z M9 4 H15 V8 H9 Z M9 16 H15 V20 H9 Z");
+    public static readonly IconTemplate Rectangle = Create("M3 5 H21 V19 H3 Z M6 8 V16 H18 V8 Z");
+    public static readonly IconTemplate Ellipse = Create("M12 4 C16.4 4 20 7.6 20 12 C20 16.4 16.4 20 12 20 C7.6 20 4 16.4 4 12 C4 7.6 7.6 4 12 4 Z");
+    public static readonly IconTemplate Lasso = Create("M12 4 C7 4 3 7 3 10.5 C3 13.5 5.5 16 9 16.5 L8 20 L11 17 C16.5 16.5 21 13.8 21 10.5 C21 7 16.5 4 12 4 Z");
+    public static readonly IconTemplate Polygon = Create("M12 3 L21 9 L18 20 H6 L3 9 Z");
+    public static readonly IconTemplate MagneticLasso = Create("M5 4 H9 V12 C9 14 10.5 15.5 12 15.5 C13.5 15.5 15 14 15 12 V4 H19 V12 C19 16.5 16 19.5 12 19.5 C8 19.5 5 16.5 5 12 Z");
+    public static readonly IconTemplate GlobalGrow = Create("M3 3 H8 V8 H3 Z M16 3 H21 V8 H16 Z M3 16 H8 V21 H3 Z M16 16 H21 V21 H16 Z M9 9 H15 V15 H9 Z");
+    public static readonly IconTemplate Threshold = Create("M3 19 H6 V12 H3 Z M7 19 H10 V7 H7 Z M11 19 H14 V4 H11 Z M15 19 H18 V9 H15 Z M19 19 H21 V14 H19 Z");
+    public static readonly IconTemplate Undo = Create("M10 5 L4 11 L10 17 V13 C15 13 18 15 20 19 C20 11 16 8 10 8 Z");
+    public static readonly IconTemplate Redo = Create("M14 5 L20 11 L14 17 V13 C9 13 6 15 4 19 C4 11 8 8 14 8 Z");
+
     private static IconTemplate Create(string pathData)
     {
         var geometry = PathGeometry.Parse(pathData);

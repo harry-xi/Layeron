@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Rendering;
 using Layeron.App.Controls;
+using Layeron.App.Tools.Editing;
 using Layeron.Contracts;
 using Layeron.Localization;
 using Layeron.Plugin;
@@ -17,6 +18,7 @@ public sealed class MaskManagerView : UserControl
     private const int DefaultColorArgb = unchecked((int)0x66FF0000);
 
     private readonly IMaskService _masks;
+    private readonly MaskEditingController? _editing;
     private readonly IPluginLog? _log;
     private readonly StackPanel _rowsPanel = new()
     {
@@ -29,9 +31,10 @@ public sealed class MaskManagerView : UserControl
     private readonly Dictionary<long, MaskRow> _rows = [];
     private bool _disposed;
 
-    public MaskManagerView(IMaskService masks, IPluginLog? log = null)
+    public MaskManagerView(IMaskService masks, IPluginLog? log = null, MaskEditingController? editing = null)
     {
         _masks = masks ?? throw new ArgumentNullException(nameof(masks));
+        _editing = editing;
         _log = log;
 
         _addButton = new Button().Content(I18n.T("maskManager.action.add", "New Mask"));
@@ -76,10 +79,22 @@ public sealed class MaskManagerView : UserControl
 
         Content = root;
         _masks.Changed += OnMasksChanged;
+        if (_editing is not null)
+            _editing.ActiveMaskChanged += OnActiveMaskChanged;
         SyncRows();
     }
 
     private void OnMasksChanged(object? sender, EventArgs e) => PostToUi(SyncRows);
+
+    private void OnActiveMaskChanged(object? sender, EventArgs e) => PostToUi(SyncRows);
+
+    private void SelectMask(long id)
+    {
+        if (_editing is null)
+            return;
+        _editing.SetActiveMask(id);
+        SyncRows();
+    }
 
     private void PostToUi(Action action)
     {
@@ -126,6 +141,7 @@ public sealed class MaskManagerView : UserControl
             }
 
             row.SyncFrom(mask);
+            row.SetSelected(_editing?.ActiveMaskId == mask.Id);
         }
 
         _addButton.IsEnabled = _masks.HasProject;
@@ -153,7 +169,7 @@ public sealed class MaskManagerView : UserControl
             index++;
 
         RunAsync(
-            () => _masks.CreateAsync($"Mask {index}", DefaultColorArgb, visible: true),
+            () => _masks.CreateAsync($"Mask {index}", _editing?.NextMaskColor ?? DefaultColorArgb, visible: true),
             "Failed to create mask");
     }
 
@@ -257,6 +273,8 @@ public sealed class MaskManagerView : UserControl
             return;
         _disposed = true;
         _masks.Changed -= OnMasksChanged;
+        if (_editing is not null)
+            _editing.ActiveMaskChanged -= OnActiveMaskChanged;
         foreach (var row in _rows.Values)
         {
             row.UnbindHandlers(this);
@@ -272,6 +290,7 @@ public sealed class MaskManagerView : UserControl
     {
         private readonly ToggleButton _visibleToggle;
         private readonly Border _colorChip;
+        private readonly TextBlock _nameBlock;
         private readonly TextBox _nameBox;
         private readonly Popup _colorPopup;
         private readonly ColorEditor _colorEditor;
@@ -279,6 +298,10 @@ public sealed class MaskManagerView : UserControl
         private bool _syncing;
         private bool _disposed;
         private bool _handlersBound;
+        private bool _selected;
+        private bool _editingName;
+        private string _name = string.Empty;
+        private Theme? _theme;
         private MaskManagerView? _owner;
 
         public MaskRow(IMask initial)
@@ -336,13 +359,29 @@ public sealed class MaskManagerView : UserControl
             };
             colorButton.Click += () => _colorPopup.IsOpen = !_colorPopup.IsOpen;
 
+            _nameBlock = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            _nameBlock.MouseDown += OnNameMouseDown;
+
             _nameBox = new TextBox
             {
                 Placeholder = I18n.T("maskManager.field.namePlaceholder", "Mask name"),
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MinWidth = 32,
+                IsVisible = false,
             };
+            _nameBox.LostFocus += OnNameLostFocus;
+            _nameBox.KeyDown += OnNameKeyDown;
+
+            var nameCell = new Grid();
+            nameCell.Add(_nameBlock);
+            nameCell.Add(_nameBox);
 
             var deleteButton = new Button
             {
@@ -368,8 +407,8 @@ public sealed class MaskManagerView : UserControl
             row.Add(_visibleToggle);
             Grid.SetColumn(colorCell, 1);
             row.Add(colorCell);
-            Grid.SetColumn(_nameBox, 2);
-            row.Add(_nameBox);
+            Grid.SetColumn(nameCell, 2);
+            row.Add(nameCell);
             Grid.SetColumn(deleteButton, 3);
             row.Add(deleteButton);
 
@@ -382,12 +421,11 @@ public sealed class MaskManagerView : UserControl
             };
             _root.WithTheme((theme, border) =>
             {
-                border.Background = theme.Palette.ContainerBackground;
-                border.BorderBrush = theme.Palette.ControlBorder;
+                _theme = theme;
+                ApplySelectionVisual();
             });
 
             deleteButton.Click += () => OnDeleteClicked();
-            _nameBox.LostFocus += OnNameLostFocus;
             _visibleToggle.CheckedChanged += OnVisibleChanged;
             _colorEditor.ColorChanged += OnColorChanged;
             SyncFrom(initial);
@@ -405,6 +443,7 @@ public sealed class MaskManagerView : UserControl
                 return;
             _handlersBound = true;
             _owner = owner;
+            _root.MouseDown += OnRootMouseDown;
         }
 
         public void UnbindHandlers(MaskManagerView owner)
@@ -412,7 +451,97 @@ public sealed class MaskManagerView : UserControl
             if (!_handlersBound)
                 return;
             _handlersBound = false;
+            _root.MouseDown -= OnRootMouseDown;
             _owner = null;
+        }
+
+        public void SetSelected(bool selected)
+        {
+            if (_selected == selected)
+                return;
+            _selected = selected;
+            ApplySelectionVisual();
+        }
+
+        private void ApplySelectionVisual()
+        {
+            if (_theme is not { } theme)
+                return;
+            // Keep border thickness constant so selection never shifts the row content.
+            _root.BorderThickness = 1;
+            _root.Opacity = 1.0;
+            _root.Background = _selected
+                ? theme.Palette.Accent.WithAlpha(52)
+                : theme.Palette.ContainerBackground;
+            _root.BorderBrush = _selected
+                ? theme.Palette.Accent
+                : theme.Palette.ControlBorder;
+        }
+
+        private void OnRootMouseDown(MouseEventArgs e)
+        {
+            if (!e.Handled && _owner is { } owner)
+                owner.SelectMask(Id);
+        }
+
+        private void OnNameMouseDown(MouseEventArgs e)
+        {
+            if (e.Handled)
+                return;
+            if (_owner is { } owner)
+                owner.SelectMask(Id);
+            if (e.ClickCount >= 2 && !_editingName)
+                BeginNameEdit();
+            e.Handled = true;
+        }
+
+        private void BeginNameEdit()
+        {
+            if (_editingName)
+                return;
+            _editingName = true;
+            _syncing = true;
+            try
+            {
+                _nameBox.Text = _name;
+                _nameBlock.IsVisible = false;
+                _nameBox.IsVisible = true;
+            }
+            finally
+            {
+                _syncing = false;
+            }
+            _nameBox.Focus();
+            _nameBox.SelectAll();
+        }
+
+        private void EndNameEdit()
+        {
+            if (!_editingName)
+                return;
+            _editingName = false;
+            _nameBox.IsVisible = false;
+            _nameBlock.IsVisible = true;
+            _nameBox.Text = _name;
+            _nameBlock.Text = _name;
+        }
+
+        private void OnNameKeyDown(KeyEventArgs e)
+        {
+            if (!_editingName)
+                return;
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                if (_owner is { } owner)
+                    owner.CommitName(this);
+                EndNameEdit();
+            }
+            else if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                EndNameEdit();
+            }
         }
 
         public void SyncFrom(IMask mask)
@@ -441,7 +570,10 @@ public sealed class MaskManagerView : UserControl
 
         public void SyncName(string name)
         {
-            if (!_nameBox.IsFocused && !string.Equals(_nameBox.Text, name, StringComparison.Ordinal))
+            _name = name;
+            if (!_nameBlock.IsFocused && !string.Equals(_nameBlock.Text, name, StringComparison.Ordinal))
+                _nameBlock.Text = name;
+            if (!_editingName && !string.Equals(_nameBox.Text, name, StringComparison.Ordinal))
                 _nameBox.Text = name;
         }
 
@@ -453,8 +585,11 @@ public sealed class MaskManagerView : UserControl
 
         private void OnNameLostFocus()
         {
+            if (!_editingName)
+                return;
             if (!_syncing && _owner is { } owner)
                 owner.CommitName(this);
+            EndNameEdit();
         }
 
         private void OnVisibleChanged(bool value)

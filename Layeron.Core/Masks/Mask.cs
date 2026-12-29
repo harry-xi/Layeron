@@ -99,6 +99,15 @@ public sealed class Mask : IMask, IDisposable
 
     public bool IsLoaded => State == MaskLoadState.Loaded;
 
+    internal Big3DBitMap? LoadedBitmap
+    {
+        get
+        {
+            lock (_gate)
+                return _bitmap;
+        }
+    }
+
     public bool IsLoading
     {
         get
@@ -124,6 +133,13 @@ public sealed class Mask : IMask, IDisposable
         }
 
         return cancellationToken.CanBeCanceled ? task.WaitAsync(cancellationToken) : task;
+    }
+
+    internal void NotifyContentChanged()
+    {
+        lock (_gate)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        Changed?.Invoke(this, EventArgs.Empty);
     }
 
     internal void UpdateName(string name)

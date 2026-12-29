@@ -8,6 +8,7 @@ using Layeron.App.Import;
 using Layeron.App.Input;
 using Layeron.App.Settings;
 using Layeron.App.Tools;
+using Layeron.App.Tools.Editing;
 using Layeron.App.ViewModels;
 using Layeron.Contracts;
 using Layeron.Contracts.UI;
@@ -21,7 +22,7 @@ namespace Layeron.App;
 
 public sealed class MainWindow : ILayoutPresetHost
 {
-    private static readonly string[] DefaultToolBarGroupOrder = ["primary", "workspace", "settings"];
+    private static readonly string[] DefaultToolBarGroupOrder = ["primary", "workspace", "settings", "mask", "maskParams"];
     private readonly SessionService _sessionService;
     private readonly VolumeService _volumeService;
     private readonly MaskService _maskService;
@@ -29,6 +30,8 @@ public sealed class MainWindow : ILayoutPresetHost
     private readonly InputBindingService _inputBindings;
     private readonly WindowInputStateTracker _windowInputState;
     private readonly SliceViewerState _state;
+    private readonly MaskEditingController _maskEditing;
+    private readonly SliceToolHost _toolHost;
     private readonly PluginManager _plugins;
     private readonly IPluginLog _log;
     private readonly LocalizationService _localization;
@@ -61,8 +64,16 @@ public sealed class MainWindow : ILayoutPresetHost
     private ImportWizardWindow? _importWindow;
     private GrayscaleCurveView? _curveView;
     private MaskManagerView? _maskManagerView;
+    private MaskToolBarView? _maskToolBar;
+    private MaskParametersView? _maskParametersView;
+    private GlobalGrowWindow? _globalGrowWindow;
+    private GlobalGrowModel? _globalGrowModel;
+    private ThresholdWindow? _thresholdWindow;
+    private ThresholdModel? _thresholdModel;
     private SqliteProject? _project;
     private readonly SemaphoreSlim _projectOpenGate = new(1, 1);
+    private DispatcherTimer? _autosaveTimer;
+    private bool _saveInProgress;
 
     private readonly TextBlock _status = new() { Text = I18n.T("app.status.ready", "Ready"), FontSize = 12 };
     private readonly TextBlock _infoDetails = new() { Text = "", FontSize = 12 };
@@ -72,6 +83,7 @@ public sealed class MainWindow : ILayoutPresetHost
     private readonly ObservableValue<bool> _curveOn = new(true);
 
     private readonly Command _openCommand;
+    private readonly Command _saveCommand;
     private readonly Command _importCommand;
     private readonly Command _exitCommand;
     private readonly Command _physicalCommand;
@@ -80,6 +92,10 @@ public sealed class MainWindow : ILayoutPresetHost
     private readonly Command _resetCommand;
     private readonly Command _fullscreenDocumentCommand;
     private readonly Command _maskManagerCommand;
+    private readonly Command _undoCommand;
+    private readonly Command _redoCommand;
+    private readonly Command _globalGrowCommand;
+    private readonly Command _thresholdCommand;
     private readonly Command _settingsCommand;
     private readonly Command _aboutCommand;
 
@@ -113,6 +129,9 @@ public sealed class MainWindow : ILayoutPresetHost
         _plugins = plugins;
         _log = log;
         _localization = localization ?? I18n.Current;
+        _maskEditing = new MaskEditingController(_maskService);
+        _toolHost = new SliceToolHost(_state, _volumeService, _maskEditing);
+        RegisterBuiltinTools(_toolHost);
 
         Window = new LayeronWindow
         {
@@ -186,6 +205,11 @@ public sealed class MainWindow : ILayoutPresetHost
             "file.open", I18n.T("command.file.open.title", "Open SQLite Project..."), OpenProjectDialog, OpenIcon,
             ["Primary+O"], I18n.T("command.file.open.description", "Open an existing Layeron SQLite project"),
             I18n.T("category.file", "File"), 10);
+        _saveCommand = RegisterCommand(
+            "file.save", I18n.T("command.file.save.title", "Save Project"), () => _ = SaveProjectAsync(),
+            defaultKeys: ["Primary+S"],
+            description: I18n.T("command.file.save.description", "Write pending mask edits to the project file"),
+            category: I18n.T("category.file", "File"), order: 12);
         _importCommand = RegisterCommand(
             "file.importLegacy", I18n.T("command.file.importLegacy.title", "Import Legacy Project..."), OpenImportWizard, ImportIcon,
             description: I18n.T(
@@ -226,6 +250,22 @@ public sealed class MainWindow : ILayoutPresetHost
             "tools.masks", I18n.T("command.tools.masks.title", "Masks"), ShowMaskManagerPane,
             description: I18n.T("command.tools.masks.description", "Show the mask manager dock pane"),
             category: I18n.T("category.tools", "Tools"), order: 150);
+        _undoCommand = RegisterCommand(
+            "edit.undo", I18n.T("command.edit.undo.title", "Undo Mask Edit"), () => _ = UndoMaskEditAsync(),
+            description: I18n.T("command.edit.undo.description", "Undo the last mask edit"),
+            category: I18n.T("category.tools", "Tools"), order: 155);
+        _redoCommand = RegisterCommand(
+            "edit.redo", I18n.T("command.edit.redo.title", "Redo Mask Edit"), () => _ = RedoMaskEditAsync(),
+            description: I18n.T("command.edit.redo.description", "Redo the last undone mask edit"),
+            category: I18n.T("category.tools", "Tools"), order: 156);
+        _globalGrowCommand = RegisterCommand(
+            "tools.globalGrow", I18n.T("command.tools.globalGrow.title", "Global Region Grow..."), OpenGlobalGrowWindow,
+            description: I18n.T("command.tools.globalGrow.description", "Open the multi-seed global region grow window"),
+            category: I18n.T("category.tools", "Tools"), order: 160);
+        _thresholdCommand = RegisterCommand(
+            "tools.threshold", I18n.T("command.tools.threshold.title", "Threshold..."), OpenThresholdWindow,
+            description: I18n.T("command.tools.threshold.description", "Open the threshold segmentation window"),
+            category: I18n.T("category.tools", "Tools"), order: 165);
         _settingsCommand = RegisterCommand(
             "tools.settings", I18n.T("command.tools.settings.title", "Settings..."), OpenSettings, SettingsIcon,
             ["Primary+,"], I18n.T("command.tools.settings.description", "Open Settings"),
@@ -239,6 +279,11 @@ public sealed class MainWindow : ILayoutPresetHost
             category: I18n.T("category.help", "Help"), order: 900);
 
         _inputBindings.Changed += OnInputBindingsChanged;
+        _toolHost.StatusChanged += OnToolStatusChanged;
+        _maskEditing.HistoryChanged += OnMaskHistoryChanged;
+        _autosaveTimer = new DispatcherTimer(TimeSpan.FromMinutes(2));
+        _autosaveTimer.Tick += OnAutoSaveTick;
+        _autosaveTimer.Start();
         UpdateInteractionHint();
         Window.PreviewKeyDown += OnWindowPreviewKeyDown;
 
@@ -291,7 +336,20 @@ public sealed class MainWindow : ILayoutPresetHost
         };
         Window.Closed += () =>
         {
+            _autosaveTimer?.Stop();
+            if (_autosaveTimer is not null)
+                _autosaveTimer.Tick -= OnAutoSaveTick;
+            _autosaveTimer = null;
+            CloseToolWindows();
             CloseProject();
+            _toolHost.StatusChanged -= OnToolStatusChanged;
+            _maskEditing.HistoryChanged -= OnMaskHistoryChanged;
+            _maskToolBar?.Dispose();
+            _maskToolBar = null;
+            _maskParametersView?.Dispose();
+            _maskParametersView = null;
+            _toolHost.Dispose();
+            _maskEditing.Dispose();
             _maskManagerView?.Dispose();
             _maskManagerView = null;
             _importWindow?.CloseFromOwner();
@@ -330,6 +388,67 @@ public sealed class MainWindow : ILayoutPresetHost
     public LayeronWindow Window { get; }
 
     public SliceViewerState State => _state;
+
+    public MaskEditingController MaskEditing => _maskEditing;
+
+    public SliceToolHost ToolHost => _toolHost;
+
+    public GlobalGrowModel? GlobalGrowModel => _globalGrowModel;
+
+    public ThresholdModel? ThresholdModel => _thresholdModel;
+
+    public GlobalGrowWindow? GlobalGrowWindow => _globalGrowWindow;
+
+    public ThresholdWindow? ThresholdWindow => _thresholdWindow;
+
+    private static void RegisterBuiltinTools(SliceToolHost host)
+    {
+        host.RegisterTool(new BrushTool());
+        host.RegisterTool(new EraserTool());
+        host.RegisterTool(new LassoTool());
+        host.RegisterTool(new PolygonTool());
+        host.RegisterTool(new RectangleTool());
+        host.RegisterTool(new EllipseTool());
+        host.RegisterTool(new MagneticLassoTool());
+        host.RegisterTool(new MaskRegionGrowTool());
+        host.RegisterTool(new LocalRegionGrowTool());
+        host.RegisterTool(new GlobalGrowTool());
+    }
+
+    private void OnToolStatusChanged(object? sender, EventArgs e)
+    {
+        if (_toolHost.BusyStatus is { Length: > 0 } status)
+            _status.Text = status;
+    }
+
+    private void OnMaskHistoryChanged(object? sender, EventArgs e)
+    {
+        _maskToolBar?.Refresh();
+    }
+
+    private async Task UndoMaskEditAsync()
+    {
+        try
+        {
+            await _maskEditing.UndoAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"Failed to undo mask edit: {ex.Message}", ex);
+        }
+    }
+
+    private async Task RedoMaskEditAsync()
+    {
+        try
+        {
+            await _maskEditing.RedoAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"Failed to redo mask edit: {ex.Message}", ex);
+        }
+    }
 
     private Command RegisterCommand(
         string id,
@@ -404,6 +523,7 @@ public sealed class MainWindow : ILayoutPresetHost
     {
         var fileMenu = new Menu()
             .Item(_openCommand)
+            .Item(_saveCommand)
             .Item(_importCommand)
             .Separator()
             .Item(_exitCommand);
@@ -445,6 +565,12 @@ public sealed class MainWindow : ILayoutPresetHost
 
         var toolsMenu = new Menu()
             .Item(_maskManagerCommand)
+            .Item(_undoCommand)
+            .Item(_redoCommand)
+            .Separator()
+            .Item(_globalGrowCommand)
+            .Item(_thresholdCommand)
+            .Separator()
             .Item(_settingsCommand);
 
         var helpMenu = new Menu()
@@ -474,6 +600,8 @@ public sealed class MainWindow : ILayoutPresetHost
             ("primary", I18n.T("app.toolbar.primary", "File and View")),
             ("workspace", I18n.T("app.toolbar.workspace", "Workspace")),
             ("settings", I18n.T("app.toolbar.settings", "Application")),
+            ("mask", I18n.T("app.toolbar.mask", "Mask Editing")),
+            ("maskParams", I18n.T("app.toolbar.maskParams", "Mask Tool Parameters")),
         };
 
         foreach (var (id, title) in groups)
@@ -647,12 +775,27 @@ public sealed class MainWindow : ILayoutPresetHost
             resetEntry,
             maskManagerEntry);
         var settingsGroup = new ToolBarGroup(themeEntry, settingsEntry);
+        _maskToolBar = new MaskToolBarView(
+            _toolHost,
+            _maskEditing,
+            OpenThresholdWindow,
+            OpenGlobalGrowWindow);
+        _maskParametersView = new MaskParametersView(_toolHost);
+        var maskGroup = new ToolBarGroup(new ToolBarHost(_maskToolBar));
+        var maskParamsGroup = new ToolBarGroup(new ToolBarHost(_maskParametersView));
 
         RegisterToolBarGroup("primary", primaryGroup);
         RegisterToolBarGroup("workspace", workspaceGroup);
         RegisterToolBarGroup("settings", settingsGroup);
+        RegisterToolBarGroup("mask", maskGroup);
+        RegisterToolBarGroup("maskParams", maskParamsGroup);
 
-        IReadOnlyList<IReadOnlyList<string>> defaults = [new List<string>(DefaultToolBarGroupOrder)];
+        IReadOnlyList<IReadOnlyList<string>> defaults =
+        [
+            new List<string> { "primary", "workspace", "settings" },
+            new List<string> { "mask" },
+            new List<string> { "maskParams" },
+        ];
         var saved = ToolBarLayoutCodec.Parse(_workspaceSection.Value.ToolBarLayout);
         var normalized = ToolBarLayoutCodec.Normalize(saved, defaults);
         _fullToolBarLayout = normalized.Select(band => new List<string>(band)).ToList();
@@ -815,7 +958,12 @@ public sealed class MainWindow : ILayoutPresetHost
 
     private void ResetToolBarLayout()
     {
-        _fullToolBarLayout = [new List<string>(DefaultToolBarGroupOrder)];
+        _fullToolBarLayout =
+        [
+            new List<string> { "primary", "workspace", "settings" },
+            new List<string> { "mask" },
+            new List<string> { "maskParams" },
+        ];
         _hiddenToolBarGroups.Clear();
         ApplyFullToolBarBands(_toolbar);
         PersistToolBarState();
@@ -886,7 +1034,7 @@ public sealed class MainWindow : ILayoutPresetHost
     }
 
     private MaskManagerView GetOrCreateMaskManagerView() =>
-        _maskManagerView ??= new MaskManagerView(_maskService, _log);
+        _maskManagerView ??= new MaskManagerView(_maskService, _log, _maskEditing);
 
     private GrayscaleCurveView GetOrCreateCurveView() =>
         _curveView ??= new GrayscaleCurveView(_state, _volumeService, _log);
@@ -1217,7 +1365,12 @@ public sealed class MainWindow : ILayoutPresetHost
     private void ResetWorkspaceLayout()
     {
         ResetDockLayout(persist: false);
-        _fullToolBarLayout = [new List<string>(DefaultToolBarGroupOrder)];
+        _fullToolBarLayout =
+        [
+            new List<string> { "primary", "workspace", "settings" },
+            new List<string> { "mask" },
+            new List<string> { "maskParams" },
+        ];
         _hiddenToolBarGroups.Clear();
         ApplyFullToolBarBands(_toolbar);
         _workspaceSection.Update(settings =>
@@ -1233,7 +1386,12 @@ public sealed class MainWindow : ILayoutPresetHost
 
     private void ApplyFullToolBarPreset(LayoutPresetSettings preset)
     {
-        IReadOnlyList<IReadOnlyList<string>> defaults = [new List<string>(DefaultToolBarGroupOrder)];
+        IReadOnlyList<IReadOnlyList<string>> defaults =
+        [
+            new List<string> { "primary", "workspace", "settings" },
+            new List<string> { "mask" },
+            new List<string> { "maskParams" },
+        ];
         var normalized = ToolBarLayoutCodec.Normalize(
             ToolBarLayoutCodec.Parse(preset.ToolBarLayout),
             defaults);
@@ -1561,7 +1719,7 @@ public sealed class MainWindow : ILayoutPresetHost
     private SliceViewControl CreateSliceView(SliceOrientation orientation)
     {
         var view = new SliceViewControl(
-            _state, orientation, _inputBindings, _windowInputState, _viewSection, _maskService);
+            _state, orientation, _inputBindings, _windowInputState, _viewSection, _maskService, _toolHost);
         _sliceViews.Add(view);
         return view;
     }
@@ -1727,8 +1885,118 @@ public sealed class MainWindow : ILayoutPresetHost
         return completion.Task;
     }
 
+    public void OpenThresholdWindow()
+    {
+        if (_thresholdWindow is not null)
+        {
+            _thresholdWindow.Activate();
+            return;
+        }
+        if (_state.Volume is not { } volume)
+        {
+            _status.Text = I18n.T("tools.status.noVolume", "Open a project with a volume first.");
+            return;
+        }
+
+        _thresholdModel = new ThresholdModel(_toolHost, _maskEditing, volume);
+        _thresholdWindow = new ThresholdWindow(Window, _thresholdModel);
+        _thresholdWindow.Closed += () =>
+        {
+            _thresholdModel?.Dispose();
+            _thresholdModel = null;
+            _thresholdWindow = null;
+        };
+        _thresholdWindow.Show(Window);
+    }
+
+    public void OpenGlobalGrowWindow()
+    {
+        if (_globalGrowWindow is not null)
+        {
+            _toolHost.ActivateTool("layeron.tools.globalgrow");
+            _globalGrowWindow.Activate();
+            return;
+        }
+        if (_state.Volume is not { } volume)
+        {
+            _status.Text = I18n.T("tools.status.noVolume", "Open a project with a volume first.");
+            return;
+        }
+
+        _globalGrowModel = new GlobalGrowModel(_toolHost, _maskEditing, volume);
+        _globalGrowWindow = new GlobalGrowWindow(Window, _globalGrowModel);
+        _globalGrowWindow.Closed += () =>
+        {
+            if (_toolHost.ActiveToolId == "layeron.tools.globalgrow")
+                _toolHost.DeactivateTool();
+            _globalGrowModel?.Dispose();
+            _globalGrowModel = null;
+            _globalGrowWindow = null;
+        };
+        _toolHost.ActivateTool("layeron.tools.globalgrow");
+        _globalGrowWindow.Show(Window);
+    }
+
+    private void CloseToolWindows()
+    {
+        _globalGrowWindow?.Close();
+        _globalGrowWindow = null;
+        _thresholdWindow?.Close();
+        _thresholdWindow = null;
+        _globalGrowModel?.Dispose();
+        _globalGrowModel = null;
+        _thresholdModel?.Dispose();
+        _thresholdModel = null;
+        _toolHost.DeactivateTool();
+    }
+
+    private async void OnAutoSaveTick()
+    {
+        if (_project is null || _saveInProgress || !_maskService.HasDirtyBlocks)
+            return;
+        await SaveProjectAsync(auto: true).ConfigureAwait(true);
+    }
+
+    private async Task SaveProjectAsync(bool auto = false)
+    {
+        if (_project is null || _saveInProgress)
+            return;
+        _saveInProgress = true;
+        try
+        {
+            if (!auto)
+                _status.Text = I18n.T("app.status.saving", "Saving...");
+            await _maskService.FlushSavesAsync().ConfigureAwait(true);
+            _status.Text = auto
+                ? I18n.T("app.status.autoSaved", "Auto-saved")
+                : I18n.T("app.status.saved", "Saved");
+        }
+        catch (Exception ex)
+        {
+            _status.Text = I18n.T("app.status.saveFailed", "Save failed: {0}", ex.Message);
+            _log.Error($"Failed to save project: {ex.Message}", ex);
+        }
+        finally
+        {
+            _saveInProgress = false;
+        }
+    }
+
     private void CloseProject()
     {
+        CloseToolWindows();
+        _toolHost.ResetSessionState();
+        _maskEditing.ClearHistory();
+        try
+        {
+            // Pending block writes are serialized and use the project store; let them finish before
+            // the store is disposed so a close immediately after a stroke cannot lose the last edit.
+            _maskService.FlushSavesAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Failed to flush mask edits on project close: {ex.Message}");
+        }
         _maskService.Close();
         _project?.Dispose();
         _project = null;
