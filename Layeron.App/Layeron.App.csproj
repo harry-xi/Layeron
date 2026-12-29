@@ -18,7 +18,11 @@
 
   <ItemGroup>
     <Content Include="Assets\icon.ico" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="Locales\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Deploy as "locales" (lower-case) so the bundled catalog is found on case-sensitive Linux file systems. -->
+    <Content Include="Locales\**\*.json">
+      <Link>locales\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

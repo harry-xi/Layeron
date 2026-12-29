@@ -14,8 +14,28 @@ using Layeron.Plugin;
 // VS-like density: 32 DIP title bar and 32 DIP toolbar (BaseControlHeight 24 + toolbar paddings).
 ThemeManager.DefaultMetrics = ThemeMetrics.Default with { BaseControlHeight = 24 };
 
-Win32Platform.Register();
-MewVGWin32Backend.Register();
+// Windows is the supported target. Linux (X11) and macOS registration is experimental
+// scaffolding only and has not been validated as an actively supported platform.
+if (OperatingSystem.IsWindows())
+{
+    Win32Platform.Register();
+    MewVGWin32Backend.Register();
+}
+else if (OperatingSystem.IsLinux())
+{
+    X11Platform.Register();
+    MewVGX11Backend.Register();
+}
+else if (OperatingSystem.IsMacOS())
+{
+    MacOSPlatform.Register();
+    MewVGMacOSBackend.Register();
+}
+else
+{
+    throw new PlatformNotSupportedException(
+        "Layeron supports Windows; Linux (X11) and macOS registration is experimental and unverified.");
+}
 
 Application.DispatcherUnhandledException += e =>
 {
@@ -68,14 +88,13 @@ using var inputBindings = new InputBindingService(settingsService, plugins, log)
 plugins.DefineRootContract<IInputBindingsService>(inputBindings, displayName: "Input");
 
 using var state = new SliceViewerState(volumeService);
-var app = new MainWindow(
-    sessionService, volumeService, settingsService, inputBindings, state, plugins, log, localization, maskService);
 
 string? openPath = null;
 int benchFrames = 0;
 bool randomJumps = false;
 bool openSettings = false;
 bool openCurveEditor = false;
+bool useCustomChrome = true;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -105,7 +124,15 @@ for (var i = 0; i < args.Length; i++)
     {
         openCurveEditor = true;
     }
+    else if (string.Equals(args[i], "--no-custom-chrome", StringComparison.OrdinalIgnoreCase))
+    {
+        useCustomChrome = false;
+    }
 }
+
+var app = new MainWindow(
+    sessionService, volumeService, settingsService, inputBindings, state, plugins, log, localization, maskService,
+    useCustomChrome: useCustomChrome);
 
 if (openSettings)
     app.Window.Loaded += () => app.OpenSettings();

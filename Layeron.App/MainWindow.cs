@@ -118,7 +118,8 @@ public sealed class MainWindow : ILayoutPresetHost
         PluginManager plugins,
         IPluginLog log,
         LocalizationService? localization = null,
-        MaskService? maskService = null)
+        MaskService? maskService = null,
+        bool useCustomChrome = true)
     {
         _sessionService = sessionService;
         _volumeService = volumeService;
@@ -133,7 +134,7 @@ public sealed class MainWindow : ILayoutPresetHost
         _toolHost = new SliceToolHost(_state, _volumeService, _maskEditing);
         RegisterBuiltinTools(_toolHost);
 
-        Window = new LayeronWindow
+        Window = new LayeronWindow(useCustomChrome)
         {
             Title = I18n.T("app.title", "Layeron"),
             WindowSize = WindowSize.Resizable(1200, 800, minWidth: 900, minHeight: 600),
@@ -291,7 +292,9 @@ public sealed class MainWindow : ILayoutPresetHost
         _docking = BuildDock();
         RestoreOrResetDockLayout();
         _docking.Changed += OnDockLayoutChanged;
-        Window.TitleBarLeft.Add(BuildMenuBar());
+        var menuBar = BuildMenuBar();
+        if (Window.UsesCustomChrome)
+            Window.TitleBarLeft.Add(menuBar);
         RefreshWorkspaceMenus();
 
         _state.Changed += (_, _) =>
@@ -321,6 +324,11 @@ public sealed class MainWindow : ILayoutPresetHost
         };
 
         var body = new DockPanel();
+        if (!Window.UsesCustomChrome)
+        {
+            DockPanel.SetDock(menuBar, Dock.Top);
+            body.Add(menuBar);
+        }
         DockPanel.SetDock(_toolbar, Dock.Top);
         DockPanel.SetDock(statusBar, Dock.Bottom);
         body.Add(_toolbar);

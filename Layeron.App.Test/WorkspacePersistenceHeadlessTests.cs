@@ -281,6 +281,42 @@ public sealed class WorkspacePersistenceHeadlessTests
         }
     }
 
+    [TestMethod]
+    public void Main_window_can_disable_custom_chrome_on_any_platform()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "layeron-chrome-headless-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var settingsPath = Path.Combine(root, "settings.json");
+
+        try
+        {
+            using (var host = new AppHost(settingsPath))
+            {
+                var app = _session.Run(() => host.CreateWindow(useCustomChrome: false));
+                _session.RunJobs();
+
+                Assert.IsFalse(_session.Run(() => app.Window.UsesCustomChrome));
+                Assert.AreEqual(0.0, _session.Run(() => app.Window.ExtendClientAreaTitleBarHeight));
+                Assert.AreEqual(0, _session.Run(() => app.Window.TitleBarLeft.Children.Count));
+                Assert.IsNotNull(_session.Run(() => FindDescendant<MenuBar>(app.Window)));
+                host.CloseWindow();
+            }
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     private static void ExecuteMenuCommand(MainWindow app, MenuItem item)
     {
         var command = _session.Run(() => item.Command);
@@ -341,10 +377,11 @@ public sealed class WorkspacePersistenceHeadlessTests
 
         public MainWindow? App { get; private set; }
 
-        public MainWindow CreateWindow()
+        public MainWindow CreateWindow(bool useCustomChrome = true)
         {
             App = new MainWindow(
-                _sessionService, VolumeService, Settings, _inputBindings, _state, _plugins, _log);
+                _sessionService, VolumeService, Settings, _inputBindings, _state, _plugins, _log,
+                useCustomChrome: useCustomChrome);
             App.Window.Show();
             return App;
         }

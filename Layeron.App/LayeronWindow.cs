@@ -30,9 +30,11 @@ public sealed class LayeronWindow : Window
     // observation window is cut out via even-odd filling.
     private static readonly PathGeometry LogoGeometry = CreateLogoGeometry();
 
-    public LayeronWindow()
+    public LayeronWindow(bool useCustomChrome = true)
     {
-        ExtendClientAreaTitleBarHeight = DefaultTitleBarHeight;
+        UsesCustomChrome = useCustomChrome;
+        if (useCustomChrome)
+            ExtendClientAreaTitleBarHeight = DefaultTitleBarHeight;
         base.Padding = new Thickness(0);
 
         StyleSheet = new StyleSheet()
@@ -89,20 +91,23 @@ public sealed class LayeronWindow : Window
         if (File.Exists(iconPath))
             Icon = IconSource.FromFile(iconPath);
 
-        // The in-app mark uses the monochrome icon and inherits the active theme accent.
-        var logo = new PathShape
+        if (useCustomChrome)
         {
-            Data = LogoGeometry,
-            Stretch = Stretch.Uniform,
-            Width = 20,
-            Height = 20,
-            Viewbox = new Rect(0, 0, 64, 64),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 4, 0),
-            IsHitTestVisible = false,
-        };
-        logo.WithTheme((theme, shape) => shape.Fill = new SolidColorBrush(theme.Palette.Accent));
-        _leftArea.Add(logo);
+            // The in-app mark uses the monochrome icon and inherits the active theme accent.
+            var logo = new PathShape
+            {
+                Data = LogoGeometry,
+                Stretch = Stretch.Uniform,
+                Width = 20,
+                Height = 20,
+                Viewbox = new Rect(0, 0, 64, 64),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 4, 0),
+                IsHitTestVisible = false,
+            };
+            logo.WithTheme((theme, shape) => shape.Fill = new SolidColorBrush(theme.Palette.Accent));
+            _leftArea.Add(logo);
+        }
 
         _leftArea.HorizontalAlignment = HorizontalAlignment.Left;
         _leftArea.VerticalAlignment = VerticalAlignment.Stretch;
@@ -149,18 +154,27 @@ public sealed class LayeronWindow : Window
             e.Handled = true;
         };
 
-        ClientSizeChanged += _ => UpdateChromeState();
-        Loaded += () =>
+        if (useCustomChrome)
         {
-            UpdateChromeState();
-            if (BorderBrush.A > 0 &&
-                !ChromeCapabilities.HasFlag(WindowChromeCapabilities.NativeBorderColor) &&
-                !ChromeCapabilities.HasFlag(WindowChromeCapabilities.NativeWindowBorder))
+            ClientSizeChanged += _ => UpdateChromeState();
+            Loaded += () =>
             {
-                BorderThickness = 1;
-            }
-        };
+                UpdateChromeState();
+                if (BorderBrush.A > 0 &&
+                    !ChromeCapabilities.HasFlag(WindowChromeCapabilities.NativeBorderColor) &&
+                    !ChromeCapabilities.HasFlag(WindowChromeCapabilities.NativeWindowBorder))
+                {
+                    BorderThickness = 1;
+                }
+            };
+        }
     }
+
+    /// <summary>
+    /// True when the window draws its own title row and, where supported, extends the client area
+    /// into the native title bar. False uses the platform's native window chrome on every platform.
+    /// </summary>
+    public bool UsesCustomChrome { get; }
 
     /// <summary>Area on the left of the title row, normally holding the main menu bar.</summary>
     public StackPanel TitleBarLeft => _leftArea;
@@ -172,6 +186,12 @@ public sealed class LayeronWindow : Window
     public void SetBody(UIElement body)
     {
         ArgumentNullException.ThrowIfNull(body);
+        if (!UsesCustomChrome)
+        {
+            Content = body;
+            return;
+        }
+
         var root = new DockPanel();
         DockPanel.SetDock(_titleBar, Dock.Top);
         root.Add(_titleBar);
