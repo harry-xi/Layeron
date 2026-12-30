@@ -8,18 +8,9 @@ internal abstract class DiscStampTool : ISliceTool
 {
     protected const string OptionRadius = "radius";
     protected const string OptionDepth = "depth";
-    private const string PreviewOwner = "brushstroke";
 
     private ISliceToolContext? _context;
-    private BrushStrokeWriter? _writer;
-    private readonly Dictionary<int, bool[,]> _previewRegions = new();
-    private SlicePlane _plane;
-    private int _sliceIndex;
-    private double _radius;
-    private int _depth;
-    private int _previewColor;
-    private bool _previewHasPixels;
-    private bool _finishing;
+    private MaskEditScope? _scope;
     private double _lastU;
     private double _lastV;
     private bool _stroking;
@@ -48,48 +39,22 @@ internal abstract class DiscStampTool : ISliceTool
         switch (e.Phase)
         {
             case SlicePointerPhase.Press:
-                if (!context.CanEdit || _finishing || context.ActiveMaskId is not { } maskId ||
-                    !context.TryGetActiveMaskBitmap(out var liveBitmap))
-                {
+                if (!context.CanEdit)
                     return;
-                }
-                ResetState();
-                _plane = e.Plane;
-                _sliceIndex = e.Index;
-                _radius = context.GetNumber(OptionRadius);
-                _depth = (int)context.GetNumber(OptionDepth);
-                _previewColor = Mode == MaskWriteMode.Set
-                    ? context.ActiveMaskColor
-                    : unchecked((int)0x78FFFFFF);
-                _writer = new BrushStrokeWriter(
-                    maskId,
-                    liveBitmap,
-                    _plane,
-                    _sliceIndex,
-                    _radius,
-                    _depth,
-                    Mode,
-                    I18n.T("tools.edit.stroke", "{0} stroke", Descriptor.DisplayName));
+                _scope?.Dispose();
+                _scope = context.BeginEdit(I18n.T("tools.edit.stroke", "{0} stroke", Descriptor.DisplayName));
                 _stroking = true;
-                PreparePreview(context);
                 _lastU = e.U;
                 _lastV = e.V;
-                var firstSamples = new List<(double U, double V)> { (e.U, e.V) };
-                AddSamples(context, firstSamples);
-                _writer.Enqueue(firstSamples);
-                PublishPreview(context);
+                WriteSamples(context, e.Plane, e.Index, [(e.U, e.V)]);
                 break;
 
             case SlicePointerPhase.Move:
-                if (!_stroking || _writer is null)
+                if (!_stroking || _scope is null)
                     return;
                 var samples = Raster.InterpolateLine(_lastU, _lastV, e.U, e.V);
                 if (samples.Count > 0)
-                {
-                    AddSamples(context, samples);
-                    _writer.Enqueue(samples);
-                    PublishPreview(context);
-                }
+                    WriteSamples(context, e.Plane, e.Index, samples);
                 _lastU = e.U;
                 _lastV = e.V;
                 break;
@@ -97,169 +62,54 @@ internal abstract class DiscStampTool : ISliceTool
             case SlicePointerPhase.Release:
                 if (!_stroking)
                     return;
+                _scope?.Dispose();
+                _scope = null;
                 _stroking = false;
-                var writer = _writer;
-                _writer = null;
-                if (writer is null)
-                {
-                    ClearPreview(context);
-                    return;
-                }
-                _finishing = true;
-                writer.FinishAsync().ContinueWith(
-                    task => context.Post(() => CompleteStroke(context, writer, task)),
-                    TaskScheduler.Default);
                 break;
         }
     }
 
     public void HandleKey(SliceToolKey key)
     {
-        if (key == SliceToolKey.Escape)
-            ResetState();
-    }
-
-    private void PreparePreview(ISliceToolContext context)
-    {
-        _previewRegions.Clear();
-        var planeU = context.GetPlaneU(_plane);
-        var planeV = context.GetPlaneV(_plane);
-        var count = context.GetPlaneCount(_plane);
-        if (planeU <= 0 || planeV <= 0 || count <= 0)
+        if (key != SliceToolKey.Escape)
             return;
 
-        var first = Math.Max(0, _sliceIndex - _depth);
-        var last = Math.Min(count - 1, _sliceIndex + _depth);
-        for (var slice = first; slice <= last; slice++)
-            _previewRegions[slice] = new bool[planeV, planeU];
+        // A mid-stroke Esc is "throw this stroke away".
+        _scope?.Cancel();
+        _scope = null;
+        _stroking = false;
     }
 
-    private void AddSamples(ISliceToolContext context, IReadOnlyList<(double U, double V)> samples)
-    {
-        if (_previewRegions.Count == 0 || samples.Count == 0)
-            return;
-        foreach (var region in _previewRegions.Values)
-            RasterizePreview(region, samples, _radius);
-        _previewHasPixels = true;
-    }
-
-    private static void RasterizePreview(
-        bool[,] region,
-        IReadOnlyList<(double U, double V)> centers,
-        double radius)
-    {
-        var height = region.GetLength(0);
-        var width = region.GetLength(1);
-        var r2 = radius * radius;
-        const double epsilon = 1e-9;
-        foreach (var (u, v) in centers)
-        {
-            if (!double.IsFinite(u) || !double.IsFinite(v) || !double.IsFinite(radius))
-                continue;
-            if (radius <= 0)
-            {
-                var px = (int)Math.Floor(u);
-                var py = (int)Math.Floor(v);
-                if ((uint)px < (uint)width && (uint)py < (uint)height)
-                    region[py, px] = true;
-                continue;
-            }
-
-            var x0 = Math.Max(0, (int)Math.Ceiling(u - radius - epsilon));
-            var x1 = Math.Min(width - 1, (int)Math.Floor(u + radius + epsilon));
-            var y0 = Math.Max(0, (int)Math.Ceiling(v - radius - epsilon));
-            var y1 = Math.Min(height - 1, (int)Math.Floor(v + radius + epsilon));
-            if (x0 > x1 || y0 > y1)
-                continue;
-            for (var y = y0; y <= y1; y++)
-            {
-                var dy = y - v;
-                var dy2 = dy * dy;
-                for (var x = x0; x <= x1; x++)
-                {
-                    var dx = x - u;
-                    if (dx * dx + dy2 <= r2 + epsilon)
-                        region[y, x] = true;
-                }
-            }
-        }
-    }
-
-    private void PublishPreview(ISliceToolContext context)
-    {
-        if (!_previewHasPixels || _previewRegions.Count == 0)
-        {
-            context.SetSlicePreview(PreviewOwner, null);
-            return;
-        }
-
-        var previews = new List<SlicePreview>(_previewRegions.Count);
-        foreach (var (slice, region) in _previewRegions)
-            previews.Add(new SlicePreview(_plane, slice, region, _previewColor));
-        context.SetSlicePreview(PreviewOwner, previews);
-    }
-
-    private void ClearPreview(ISliceToolContext context)
-    {
-        _previewRegions.Clear();
-        _previewHasPixels = false;
-        context.SetSlicePreview(PreviewOwner, null);
-    }
-
-    private async Task CompleteStrokeAsync(
+    /// <summary>
+    /// Directly writes the current move's interpolated discs into the live mask bitmap through the
+    /// stroke transaction. This mirrors the V1 brush/eraser behavior: the mask itself is the
+    /// visible feedback while dragging, and release commits the whole stroke as one undo command.
+    /// </summary>
+    private void WriteSamples(
         ISliceToolContext context,
-        BrushStrokeWriter writer,
-        Task<MaskBlockEdit?> task)
+        SlicePlane plane,
+        int index,
+        IReadOnlyList<(double U, double V)> centers)
     {
-        try
-        {
-            if (task.IsFaulted)
-            {
-                context.SetBusyStatus(I18n.T("tools.status.failed", "操作失败: {0}", task.Exception?.GetBaseException().Message));
-                ClearPreview(context);
-                return;
-            }
-            if (task.IsCanceled)
-            {
-                ClearPreview(context);
-                return;
-            }
+        if (_scope is null || centers.Count == 0)
+            return;
+        var radius = context.GetNumber(OptionRadius);
+        var depth = (int)context.GetNumber(OptionDepth);
+        var planeU = context.GetPlaneU(plane);
+        var planeV = context.GetPlaneV(plane);
+        if (planeU <= 0 || planeV <= 0)
+            return;
 
-            var edit = task.Result;
-            ClearPreview(context);
-            if (edit is not null)
-                await context.CommitComputedEditAsync(edit).ConfigureAwait(true);
-        }
-        catch (Exception ex)
-        {
-            context.SetBusyStatus(I18n.T("tools.status.failed", "操作失败: {0}", ex.Message));
-        }
-        finally
-        {
-            writer.Dispose();
-            _finishing = false;
-        }
+        context.WriteDiscs(_scope, plane, index, centers, radius, depth, Mode);
     }
-
-    private void CompleteStroke(ISliceToolContext context, BrushStrokeWriter writer, Task<MaskBlockEdit?> task) =>
-        _ = CompleteStrokeAsync(context, writer, task);
 
     private void ResetState()
     {
-        var context = _context;
-        if (_writer is not null)
-        {
-            _writer.Cancel();
-            _writer.Dispose();
-            _writer = null;
-        }
-        _previewRegions.Clear();
-        _previewHasPixels = false;
+        _scope?.Cancel();
+        _scope = null;
         _stroking = false;
-        context?.SetSlicePreview(PreviewOwner, null);
     }
 }
-
 internal sealed class BrushTool : DiscStampTool
 {
     public static readonly SliceToolDescriptor SharedDescriptor = new()

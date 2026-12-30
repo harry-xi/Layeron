@@ -47,6 +47,23 @@ public interface IMask
     Task<Big3DBitMap> EnsureLoadedAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>A conservative voxel-space box of mask pixels affected by one content change.</summary>
+public readonly record struct MaskContentBounds(int MinX, int MaxX, int MinY, int MaxY, int MinZ, int MaxZ);
+
+public sealed class MaskContentChangedEventArgs : EventArgs
+{
+    public MaskContentChangedEventArgs(long maskId, MaskContentBounds? bounds = null)
+    {
+        MaskId = maskId;
+        Bounds = bounds;
+    }
+
+    public long MaskId { get; }
+
+    /// <summary>Null means the change may affect any displayed slice.</summary>
+    public MaskContentBounds? Bounds { get; }
+}
+
 /// <summary>
 /// The active project's masks. All consumers that need pixel data call
 /// <see cref="GetBitmapAsync"/> or <see cref="IMask.EnsureLoadedAsync"/>; there is no
@@ -60,6 +77,9 @@ public interface IMaskService
     bool HasProject { get; }
 
     event EventHandler? Changed;
+
+    /// <summary>Raised when pixel content changes without changing mask metadata/listing.</summary>
+    event EventHandler<MaskContentChangedEventArgs>? ContentChanged;
 
     Task<IMask> CreateAsync(
         string name,

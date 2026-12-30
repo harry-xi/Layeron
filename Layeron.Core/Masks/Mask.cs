@@ -118,6 +118,7 @@ public sealed class Mask : IMask, IDisposable
     }
 
     public event EventHandler? Changed;
+    internal event EventHandler<MaskContentChangedEventArgs>? ContentChanged;
 
     public Task<Big3DBitMap> EnsureLoadedAsync(CancellationToken cancellationToken = default)
     {
@@ -135,11 +136,11 @@ public sealed class Mask : IMask, IDisposable
         return cancellationToken.CanBeCanceled ? task.WaitAsync(cancellationToken) : task;
     }
 
-    internal void NotifyContentChanged()
+    internal void NotifyContentChanged(MaskContentBounds? bounds = null)
     {
         lock (_gate)
             ObjectDisposedException.ThrowIf(_disposed, this);
-        Changed?.Invoke(this, EventArgs.Empty);
+        ContentChanged?.Invoke(this, new MaskContentChangedEventArgs(Id, bounds));
     }
 
     internal void UpdateName(string name)

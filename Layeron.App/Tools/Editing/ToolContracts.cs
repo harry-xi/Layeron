@@ -70,7 +70,14 @@ public sealed class SliceToolDescriptor
     public IReadOnlyList<SliceToolOption>? Options { get; init; }
 }
 
-public sealed record SlicePreview(SlicePlane Plane, int Index, bool[,] Region, int ColorArgb);
+public readonly record struct SlicePreviewBounds(int X0, int Y0, int X1, int Y1);
+
+public sealed record SlicePreview(
+    SlicePlane Plane,
+    int Index,
+    bool[,] Region,
+    int ColorArgb,
+    SlicePreviewBounds? Bounds = null);
 
 public sealed record SliceOverlay(
     IReadOnlyList<SlicePoint>? Path = null,

@@ -37,6 +37,7 @@ public sealed class MaskService : IMaskService, IDisposable
     }
 
     public event EventHandler? Changed;
+    public event EventHandler<MaskContentChangedEventArgs>? ContentChanged;
 
     public async Task OpenAsync(IMaskStore store, CancellationToken cancellationToken = default)
     {
@@ -59,7 +60,10 @@ public sealed class MaskService : IMaskService, IDisposable
         }
 
         foreach (var mask in masks)
+        {
             mask.Changed += OnMaskChanged;
+            mask.ContentChanged += OnMaskContentChanged;
+        }
         RaiseChanged();
 
         try
@@ -98,6 +102,7 @@ public sealed class MaskService : IMaskService, IDisposable
         }
 
         mask.Changed += OnMaskChanged;
+        mask.ContentChanged += OnMaskContentChanged;
         RaiseChanged();
         return mask;
     }
@@ -142,6 +147,7 @@ public sealed class MaskService : IMaskService, IDisposable
         }
 
         mask.Changed += OnMaskChanged;
+        mask.ContentChanged += OnMaskContentChanged;
         RaiseChanged();
         return mask;
     }
@@ -169,13 +175,18 @@ public sealed class MaskService : IMaskService, IDisposable
     }
 
     /// <summary>Raises the content-changed notification without touching persistence.</summary>
-    public void NotifyContentChanged(long id)
+    public void NotifyContentChanged(long id) => NotifyContentChangedCore(id, null);
+
+    public void NotifyContentChanged(long id, MaskContentBounds bounds) =>
+        NotifyContentChangedCore(id, bounds);
+
+    private void NotifyContentChangedCore(long id, MaskContentBounds? bounds)
     {
         Mask mask;
         lock (_gate)
             mask = _masks.FirstOrDefault(candidate => candidate.Id == id)
                 ?? throw new KeyNotFoundException($"Mask {id} was not found.");
-        mask.NotifyContentChanged();
+        mask.NotifyContentChanged(bounds);
     }
 
     public bool HasDirtyBlocks
@@ -240,10 +251,7 @@ public sealed class MaskService : IMaskService, IDisposable
                 var snapshot = new Big3DBitMap(live.SizeX, live.SizeY, live.SizeZ);
                 foreach (var blockIndex in blocks)
                 {
-                    var bz = blockIndex / (live.BlocksX * live.BlocksY);
-                    var rest = blockIndex - bz * live.BlocksX * live.BlocksY;
-                    var by = rest / live.BlocksX;
-                    var bx = rest - by * live.BlocksX;
+                    MaskBlockIndexing.Decode(live, blockIndex, out var bx, out var by, out var bz);
                     live.CopyBlockPacked(bx, by, bz, words);
                     snapshot.SetBlockPacked(bx, by, bz, words);
                 }
@@ -326,10 +334,7 @@ public sealed class MaskService : IMaskService, IDisposable
             var source = useAfter ? delta.After : delta.Before;
             if (source.Length != words.Length)
                 throw new InvalidDataException("Mask block delta has an unexpected word count.");
-            var bz = delta.BlockIndex / (bitmap.BlocksX * bitmap.BlocksY);
-            var rest = delta.BlockIndex - bz * bitmap.BlocksX * bitmap.BlocksY;
-            var by = rest / bitmap.BlocksX;
-            var bx = rest - by * bitmap.BlocksX;
+            MaskBlockIndexing.Decode(bitmap, delta.BlockIndex, out var bx, out var by, out var bz);
             source.CopyTo(words, 0);
             bitmap.SetBlockPacked(bx, by, bz, words);
         }
@@ -404,6 +409,7 @@ public sealed class MaskService : IMaskService, IDisposable
         }
 
         mask.Changed -= OnMaskChanged;
+        mask.ContentChanged -= OnMaskContentChanged;
         mask.Dispose();
         RaiseChanged();
     }
@@ -426,6 +432,7 @@ public sealed class MaskService : IMaskService, IDisposable
         foreach (var mask in masks)
         {
             mask.Changed -= OnMaskChanged;
+            mask.ContentChanged -= OnMaskContentChanged;
             mask.Dispose();
         }
 
@@ -474,6 +481,9 @@ public sealed class MaskService : IMaskService, IDisposable
     }
 
     private void OnMaskChanged(object? sender, EventArgs e) => RaiseChanged();
+
+    private void OnMaskContentChanged(object? sender, MaskContentChangedEventArgs e) =>
+        ContentChanged?.Invoke(this, e);
 
     private void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);
 }

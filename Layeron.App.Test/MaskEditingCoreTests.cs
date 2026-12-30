@@ -61,6 +61,77 @@ public sealed class MaskEditingCoreTests
     }
 
     [TestMethod]
+    public async Task Partial_multi_block_edit_roundtrips_through_flush_undo_redo_and_reopen()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "layeron-multiblock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "multiblock.layeron");
+        try
+        {
+            var volume = new Big3DArray<byte>(130, 70, 66); // 3 x 2 x 2 blocks
+            var metadata = new VolumeMetadata(
+                volume.X, volume.Y, volume.Z, PixelElementType.Byte, new PhysicalSpacing(1, 1, 1), "px");
+            SqliteProjectWriter.CreateVolumeProject(path, volume, metadata);
+
+            using (var project = SqliteProject.OpenReadWrite(path))
+            using (var service = new MaskService())
+            {
+                await service.OpenAsync(project);
+                var mask = await service.CreateAsync("Multi", unchecked((int)0x80FF0000), visible: true);
+                var bitmap = await service.GetBitmapAsync(mask.Id);
+
+                var regionA = new bool[70, 130];
+                regionA[65, 70] = true; // block (bx=1, by=1, bz=0) -> z-fastest index 6
+                var regionB = new bool[70, 130];
+                regionB[2, 1] = true;   // block (bx=0, by=0, bz=1) -> z-fastest index 1
+
+                var tx = new MaskEditTransaction(service, mask.Id, bitmap, "paint");
+                tx.WriteSlice(SlicePlane.XY, 1, regionA, MaskWriteMode.Set);
+                tx.WriteSlice(SlicePlane.XY, 64, regionB, MaskWriteMode.Set);
+                var edit = tx.Commit();
+                Assert.IsNotNull(edit);
+                CollectionAssert.AreEquivalent(new[] { 1, 6 }, edit.Blocks.Select(block => block.BlockIndex).ToArray());
+
+                var history = new MaskEditHistory(service);
+                history.PushExecuted(edit);
+                Assert.IsTrue(bitmap[70, 65, 1]);
+                Assert.IsTrue(bitmap[1, 2, 64]);
+
+                await service.FlushSavesAsync();
+
+                Assert.IsTrue(await history.UndoAsync());
+                Assert.IsFalse(bitmap[70, 65, 1]);
+                Assert.IsFalse(bitmap[1, 2, 64]);
+                Assert.IsTrue(await history.RedoAsync());
+                Assert.IsTrue(bitmap[70, 65, 1]);
+                Assert.IsTrue(bitmap[1, 2, 64]);
+                await service.FlushSavesAsync();
+            }
+
+            using (var project = SqliteProject.OpenReadWrite(path))
+            using (var service = new MaskService())
+            {
+                await service.OpenAsync(project);
+                var mask = service.Masks.Single();
+                var loaded = await service.GetBitmapAsync(mask.Id);
+                Assert.IsTrue(loaded[70, 65, 1]);
+                Assert.IsTrue(loaded[1, 2, 64]);
+                Assert.IsFalse(loaded[0, 0, 0]);
+            }
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task Block_edit_undo_redo_and_save_roundtrip_preserves_mask_bits()
     {
         var root = Path.Combine(Path.GetTempPath(), "layeron-edit-core-" + Guid.NewGuid().ToString("N"));

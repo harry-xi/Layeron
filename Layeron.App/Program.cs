@@ -91,6 +91,7 @@ using var state = new SliceViewerState(volumeService);
 
 string? openPath = null;
 int benchFrames = 0;
+int benchBrushMoves = 0;
 bool randomJumps = false;
 bool openSettings = false;
 bool openCurveEditor = false;
@@ -110,6 +111,18 @@ for (var i = 0; i < args.Length; i++)
         else
         {
             benchFrames = 60;
+        }
+    }
+    else if (string.Equals(args[i], "--bench-brush", StringComparison.OrdinalIgnoreCase))
+    {
+        if (i + 1 < args.Length && int.TryParse(args[i + 1], out var moves))
+        {
+            benchBrushMoves = moves;
+            i++;
+        }
+        else
+        {
+            benchBrushMoves = 40;
         }
     }
     else if (string.Equals(args[i], "--random-jumps", StringComparison.OrdinalIgnoreCase))
@@ -139,12 +152,49 @@ if (openSettings)
 if (openCurveEditor)
     app.Window.Loaded += () => app.OpenCurveEditor();
 
-if (openPath is not null)
-    await app.OpenProjectAsync(openPath);
-
-if (benchFrames > 0)
+string? tempBenchRoot = null;
+if (benchBrushMoves > 0 && openPath is not null)
 {
-    new SliceFrameBenchmark(app.Window, app.State, benchFrames, randomJumps).Run(app.Window.Close);
+    // Work on a private copy so repeated benchmark runs never mutate or lock the source project.
+    tempBenchRoot = Path.Combine(Path.GetTempPath(), "layeron-bench-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tempBenchRoot);
+    var copyPath = Path.Combine(tempBenchRoot, Path.GetFileName(openPath));
+    File.Copy(openPath, copyPath);
+    openPath = copyPath;
+}
+
+// Open the project once the window event loop is running so project/mask UI events stay on the
+// UI thread. Opening before Application.Run leaves RunOnUiAsync without a dispatcher and can make
+// the open fail or mutate mask UI state from a worker thread.
+if (benchBrushMoves > 0)
+{
+    app.Window.Loaded += async () =>
+    {
+        if (openPath is not null)
+            await app.OpenProjectAsync(openPath);
+        new BrushStrokeBenchmark(app, maskService, benchBrushMoves).Run(app.Window.Close);
+    };
+}
+else
+{
+    if (openPath is not null)
+        app.Window.Loaded += async () => await app.OpenProjectAsync(openPath);
+
+    if (benchFrames > 0)
+    {
+        new SliceFrameBenchmark(app.Window, app.State, benchFrames, randomJumps).Run(app.Window.Close);
+    }
 }
 
 Application.Run(app.Window);
+
+if (tempBenchRoot is not null)
+{
+    try
+    {
+        Directory.Delete(tempBenchRoot, recursive: true);
+    }
+    catch (IOException)
+    {
+    }
+}

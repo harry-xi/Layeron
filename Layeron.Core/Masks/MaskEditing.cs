@@ -1,4 +1,5 @@
 using Layeron.Big3DArray;
+using Layeron.Contracts;
 
 namespace Layeron.Core.Masks;
 
@@ -16,8 +17,28 @@ public enum MaskWriteMode
     Clear,
 }
 
-/// <summary>Changed storage block of one mask: packed words before and after an edit.</summary>
+/// <summary>
+/// Changed storage block of one mask: packed words before and after an edit.
+/// BlockIndex uses the persisted mask z-fastest order: bz + BlocksZ * (by + BlocksY * bx).
+/// </summary>
 public sealed record MaskBlockDelta(int BlockIndex, ulong[] Before, ulong[] After);
+
+/// <summary>Mask block index mapping shared by in-memory edits and SQLite persistence.</summary>
+internal static class MaskBlockIndexing
+{
+    public static int Encode(Big3DBitMap bitmap, int bx, int by, int bz) =>
+        bz + bitmap.BlocksZ * (by + bitmap.BlocksY * bx);
+
+    public static void Decode(Big3DBitMap bitmap, int blockIndex, out int bx, out int by, out int bz)
+    {
+        var blocksZ = bitmap.BlocksZ;
+        bz = blockIndex % blocksZ;
+        var rest = blockIndex / blocksZ;
+        var blocksY = bitmap.BlocksY;
+        by = rest % blocksY;
+        bx = rest / blocksY;
+    }
+}
 
 /// <summary>One undoable content edit. Only blocks whose bits actually changed are retained.</summary>
 public sealed record MaskBlockEdit(long MaskId, string Description, IReadOnlyList<MaskBlockDelta> Blocks)
@@ -330,8 +351,8 @@ public sealed class MaskEditTransaction : IDisposable
     }
 
     /// <summary>
-    /// Batches every interpolated disc of one pointer move into one slice read/write per touched
-    /// slice and one change notification. This keeps brush/eraser drags O(move) instead of O(stamp).
+    /// Batches every interpolated disc of one pointer move into one change notification and direct
+    /// pixel writes into the touched live mask slices.
     /// </summary>
     public void WriteDiscs(
         SlicePlane plane,
@@ -357,21 +378,16 @@ public sealed class MaskEditTransaction : IDisposable
         depth = Math.Max(0, depth);
         var first = Math.Max(0, index - depth);
         var last = Math.Min(count - 1, index + depth);
-        for (var sliceIndex = first; sliceIndex <= last; sliceIndex++)
-            CapturePlaneBlocks(plane, sliceIndex);
 
         var set = mode == MaskWriteMode.Set;
         var r2 = radius * radius;
         const double epsilon = 1e-9;
+        var minU = int.MaxValue;
+        var maxU = -1;
+        var minV = int.MaxValue;
+        var maxV = -1;
         for (var sliceIndex = first; sliceIndex <= last; sliceIndex++)
         {
-            var slice = plane switch
-            {
-                SlicePlane.XY => _bitmap.GetXYSlice(sliceIndex),
-                SlicePlane.XZ => _bitmap.GetXZSlice(sliceIndex),
-                _ => _bitmap.GetYZSlice(sliceIndex),
-            };
-
             foreach (var (u, v) in centers)
             {
                 if (!double.IsFinite(u) || !double.IsFinite(v) || !double.IsFinite(radius))
@@ -381,7 +397,13 @@ public sealed class MaskEditTransaction : IDisposable
                     var px = (int)Math.Floor(u);
                     var py = (int)Math.Floor(v);
                     if ((uint)px < (uint)width && (uint)py < (uint)height)
-                        slice[py, px] = set;
+                    {
+                        SetDiscPixel(plane, sliceIndex, px, py, set);
+                        if (px < minU) minU = px;
+                        if (px > maxU) maxU = px;
+                        if (py < minV) minV = py;
+                        if (py > maxV) maxV = py;
+                    }
                     continue;
                 }
 
@@ -391,6 +413,10 @@ public sealed class MaskEditTransaction : IDisposable
                 var y1 = Math.Min(height - 1, (int)Math.Floor(v + radius + epsilon));
                 if (x0 > x1 || y0 > y1)
                     continue;
+                if (x0 < minU) minU = x0;
+                if (x1 > maxU) maxU = x1;
+                if (y0 < minV) minV = y0;
+                if (y1 > maxV) maxV = y1;
                 for (var y = y0; y <= y1; y++)
                 {
                     var dy = y - v;
@@ -399,26 +425,61 @@ public sealed class MaskEditTransaction : IDisposable
                     {
                         var dx = x - u;
                         if (dx * dx + dy2 <= r2 + epsilon)
-                            slice[y, x] = set;
+                            SetDiscPixel(plane, sliceIndex, x, y, set);
                     }
                 }
             }
-
-            switch (plane)
-            {
-                case SlicePlane.XY:
-                    _bitmap.SetXYSlice(sliceIndex, slice);
-                    break;
-                case SlicePlane.XZ:
-                    _bitmap.SetXZSlice(sliceIndex, slice);
-                    break;
-                default:
-                    _bitmap.SetYZSlice(sliceIndex, slice);
-                    break;
-            }
         }
 
-        _service.NotifyContentChanged(MaskId);
+        if (maxU < 0)
+        {
+            _service.NotifyContentChanged(MaskId);
+            return;
+        }
+
+        var bounds = plane switch
+        {
+            SlicePlane.XY => new MaskContentBounds(minU, maxU, minV, maxV, first, last),
+            SlicePlane.XZ => new MaskContentBounds(minU, maxU, first, last, minV, maxV),
+            _ => new MaskContentBounds(first, last, minU, maxU, minV, maxV),
+        };
+        _service.NotifyContentChanged(MaskId, bounds);
+    }
+
+    /// <summary>
+    /// Writes one disc pixel straight into the live bitmap instead of reading and rewriting the
+    /// whole slice. Block transitions remain copy-on-write inside <see cref="Big3DBitMap"/>.
+    /// </summary>
+    private void SetDiscPixel(SlicePlane plane, int sliceIndex, int u, int v, bool value)
+    {
+        int x, y, z;
+        switch (plane)
+        {
+            case SlicePlane.XY:
+                x = u;
+                y = v;
+                z = sliceIndex;
+                break;
+            case SlicePlane.XZ:
+                x = u;
+                y = sliceIndex;
+                z = v;
+                break;
+            default:
+                x = sliceIndex;
+                y = u;
+                z = v;
+                break;
+        }
+
+        CaptureBlockForVoxel(x, y, z);
+        _bitmap[x, y, z] = value;
+    }
+
+    private void CaptureBlockForVoxel(int x, int y, int z)
+    {
+        const int edge = Big3DBitMap.BlockEdge;
+        CaptureBlock(x / edge, y / edge, z / edge);
     }
 
     public MaskBlockEdit? Commit()
@@ -502,7 +563,7 @@ public sealed class MaskEditTransaction : IDisposable
 
     private void CaptureBlock(int bx, int by, int bz)
     {
-        var blockIndex = bx + _bitmap.BlocksX * (by + _bitmap.BlocksY * bz);
+        var blockIndex = MaskBlockIndexing.Encode(_bitmap, bx, by, bz);
         if (_before.ContainsKey(blockIndex))
             return;
         var words = new ulong[Big3DBitMap.BlockWordCount];
@@ -510,11 +571,6 @@ public sealed class MaskEditTransaction : IDisposable
         _before[blockIndex] = words;
     }
 
-    private void DecodeBlock(int blockIndex, out int bx, out int by, out int bz)
-    {
-        bz = blockIndex / (_bitmap.BlocksX * _bitmap.BlocksY);
-        var rest = blockIndex - bz * _bitmap.BlocksX * _bitmap.BlocksY;
-        by = rest / _bitmap.BlocksX;
-        bx = rest - by * _bitmap.BlocksX;
-    }
+    private void DecodeBlock(int blockIndex, out int bx, out int by, out int bz) =>
+        MaskBlockIndexing.Decode(_bitmap, blockIndex, out bx, out by, out bz);
 }

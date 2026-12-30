@@ -24,6 +24,8 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
     private readonly Dictionary<string, Dictionary<string, bool>> _toggles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, int>> _choices = new(StringComparer.Ordinal);
     private readonly Dictionary<(SlicePlane Plane, int Index), (ReadonlyBig3DArray Volume, double[,] Cost)> _costCache = new();
+    private readonly Dictionary<(SlicePlane Plane, int Index), int> _sliceBitmapVersions = new();
+    private readonly Dictionary<(SlicePlane Plane, int Index), int> _sliceVisualVersions = new();
     private readonly Dictionary<string, (Big3DBitMap Bitmap, int ColorArgb)> _externalPreviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<SlicePreview>> _slicePreviews = new(StringComparer.Ordinal);
     private readonly RegionAutoConnect _autoConnect = new();
@@ -34,6 +36,8 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
     private SliceOverlay? _overlay;
     private IReadOnlyList<SeedMarker> _seedMarkers = [];
     private string? _busyStatus;
+    private int _globalBitmapVersion;
+    private int _globalVisualVersion;
     private bool _disposed;
 
     public SliceToolHost(SliceViewerState state, IVolumeService volumes, MaskEditingController controller)
@@ -65,6 +69,17 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
     /// external mask previews). Path/point overlays stay vector-only and just repaint.
     /// </summary>
     public int BitmapVersion { get; private set; }
+
+    /// <summary>
+    /// Per displayed plane/slice bitmap revision. A stroke preview only affects the matching
+    /// orientation and slice, so the other two views do not have to rebuild or repaint.
+    /// </summary>
+    public int GetBitmapVersion(SliceOrientation orientation, int slice) =>
+        _globalBitmapVersion + _sliceBitmapVersions.GetValueOrDefault((PlaneOf(orientation), slice));
+
+    /// <summary>Per displayed plane/slice visual revision including vector overlays.</summary>
+    public int GetVisualVersion(SliceOrientation orientation, int slice) =>
+        _globalVisualVersion + _sliceVisualVersions.GetValueOrDefault((PlaneOf(orientation), slice));
 
     public SliceViewerState State => _state;
 
@@ -126,6 +141,7 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
         _activeTool = tool;
         tool.Activate(this);
         _ = EnsureActiveMaskLoadedAsync();
+        _globalVisualVersion++;
         ActiveToolChanged?.Invoke(this, EventArgs.Empty);
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -139,6 +155,7 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
         _activeTool = null;
         _overlay = null;
         SetBusyStatus(null);
+        _globalVisualVersion++;
         ActiveToolChanged?.Invoke(this, EventArgs.Empty);
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -209,12 +226,15 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
         {
             _externalPreviews[owner] = (bitmap, colorArgb);
         }
+        _globalBitmapVersion++;
+        _globalVisualVersion++;
         BitmapVersion++;
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetSlicePreview(string owner, IReadOnlyList<SlicePreview>? previews)
     {
+        _slicePreviews.TryGetValue(owner, out var previous);
         if (previews is null || previews.Count == 0)
         {
             if (!_slicePreviews.Remove(owner))
@@ -224,13 +244,41 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
         {
             _slicePreviews[owner] = previews;
         }
+
+        BumpPreviewVersions(previous);
+        BumpPreviewVersions(previews);
         BitmapVersion++;
         VisualChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void BumpPreviewVersions(IReadOnlyList<SlicePreview>? previews)
+    {
+        if (previews is null)
+            return;
+        foreach (var preview in previews)
+        {
+            var key = (preview.Plane, preview.Index);
+            _sliceBitmapVersions[key] = _sliceBitmapVersions.GetValueOrDefault(key) + 1;
+            _sliceVisualVersions[key] = _sliceVisualVersions.GetValueOrDefault(key) + 1;
+        }
+    }
+
+    private void BumpSliceVisual(SlicePlane plane, int index)
+    {
+        var key = (plane, index);
+        _sliceVisualVersions[key] = _sliceVisualVersions.GetValueOrDefault(key) + 1;
+    }
+
+    private void BumpSliceBitmap(SlicePlane plane, int index)
+    {
+        var key = (plane, index);
+        _sliceBitmapVersions[key] = _sliceBitmapVersions.GetValueOrDefault(key) + 1;
     }
 
     public void SetSeedMarkers(IReadOnlyList<SeedMarker> markers)
     {
         _seedMarkers = markers ?? [];
+        _globalVisualVersion++;
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -445,10 +493,21 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
 
     public void SetOverlay(SliceOverlay? overlay)
     {
-        var regionChanged = !ReferenceEquals(_overlay?.Region, overlay?.Region);
+        var previous = _overlay;
+        var regionChanged = !ReferenceEquals(previous?.Region, overlay?.Region);
         _overlay = overlay;
+        if (previous is not null)
+            BumpSliceVisual(previous.Plane, previous.Index);
+        if (overlay is not null)
+            BumpSliceVisual(overlay.Plane, overlay.Index);
         if (regionChanged)
+        {
+            if (previous?.Region is not null)
+                BumpSliceBitmap(previous.Plane, previous.Index);
+            if (overlay?.Region is not null)
+                BumpSliceBitmap(overlay.Plane, overlay.Index);
             BitmapVersion++;
+        }
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 

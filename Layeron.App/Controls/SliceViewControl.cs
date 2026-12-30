@@ -30,6 +30,7 @@ public sealed class SliceViewControl : FrameworkElement
     private bool _toolDragActive;
     private MouseButton _toolDragButton;
     private int _lastBitmapVersion;
+    private int _lastVisualVersion;
     private readonly Dictionary<long, (IMask Mask, Big3DBitMap Bitmap)> _maskBitmaps = [];
     private readonly Dictionary<long, IMask> _pendingMaskLoads = [];
     private readonly ulong[] _maskBlockWords = new ulong[Big3DBitMap.BlockWordCount];
@@ -37,10 +38,28 @@ public sealed class SliceViewControl : FrameworkElement
 
     private const int DefaultMaskColorArgb = unchecked((int)0x66FF0000);
 
-    private WriteableBitmap? _bitmap;
-    private IImage? _image;
     private int _bitmapWidth;
     private int _bitmapHeight;
+
+    private const int TileEdge = 512;
+
+    private sealed class ImageTile
+    {
+        public required int X0 { get; init; }
+        public required int Y0 { get; init; }
+        public required int Width { get; init; }
+        public required int Height { get; init; }
+        public WriteableBitmap? Bitmap { get; set; }
+        public IImage? Image { get; set; }
+    }
+
+    private readonly record struct PlaneRect(int X0, int Y0, int X1, int Y1);
+
+    private readonly List<ImageTile> _tiles = [];
+    private uint[]? _framePixels;
+    private uint[]? _localContentPixels;
+    private PlaneRect? _pendingContentDirtyRect;
+    private bool _contentRefreshPending;
 
     private readonly SliceViewViewport _viewport = new();
     private Point _mousePosition;
@@ -61,6 +80,9 @@ public sealed class SliceViewControl : FrameworkElement
     private int _baseSlice = -1;
     private bool _baseCurveMode;
     private DisplayCurve? _baseCurve;
+    private uint[]? _maskedPixels;
+    private bool _maskedPixelsDirty = true;
+    private CancellationTokenSource? _contentRefreshCts;
     private bool _lastPhysicalMode;
     private ReadonlyBig3DArray? _lastVolume;
     private VolumeMetadata? _lastMetadata;
@@ -95,6 +117,7 @@ public sealed class SliceViewControl : FrameworkElement
         if (_masks is not null)
         {
             _masks.Changed += OnMasksChanged;
+            _masks.ContentChanged += OnMaskContentChanged;
             SyncMasks();
         }
         if (_toolHost is not null)
@@ -102,7 +125,9 @@ public sealed class SliceViewControl : FrameworkElement
             _toolHost.VisualChanged += OnToolVisualChanged;
             _toolHost.ActiveToolChanged += OnToolChanged;
             _toolHost.OptionsChanged += OnToolOptionsChanged;
-            _lastBitmapVersion = _toolHost.BitmapVersion;
+            var slice = _state.HasVolume ? _state.PlaneSlice(_orientation) : 0;
+            _lastBitmapVersion = _toolHost.GetBitmapVersion(_orientation, slice);
+            _lastVisualVersion = _toolHost.GetVisualVersion(_orientation, slice);
             UpdateCursor();
         }
     }
@@ -246,14 +271,25 @@ public sealed class SliceViewControl : FrameworkElement
                         _imageRect.Width,
                         _imageRect.Height);
 
-                    if (_image is not null)
+                    if (_tiles.Count > 0)
                     {
                         // Pixel-exact option: nearest-neighbor sampling avoids blending neighboring
                         // source voxels when the slice is scaled or shown in physical spacing mode.
                         var smooth = _viewSettings?.Value.SmoothInterpolation ?? true;
                         var previousQuality = context.ImageScaleQuality;
                         context.ImageScaleQuality = smooth ? ImageScaleQuality.Normal : ImageScaleQuality.Fast;
-                        context.DrawImage(_image, drawRect);
+                        foreach (var tile in _tiles)
+                        {
+                            if (tile.Image is not null)
+                            {
+                                var tileRect = new Rect(
+                                    drawRect.X + tile.X0 * _scaleX,
+                                    drawRect.Y + tile.Y0 * _scaleY,
+                                    tile.Width * _scaleX,
+                                    tile.Height * _scaleY);
+                                context.DrawImage(tile.Image, tileRect);
+                            }
+                        }
                         context.ImageScaleQuality = previousQuality;
                     }
 
@@ -436,7 +472,10 @@ public sealed class SliceViewControl : FrameworkElement
                     SliceToolHost.ModifiersOf(e.Modifiers),
                     0);
             }
-            InvalidateVisual();
+            // Direct mask tools already scheduled an async content refresh; avoid painting the
+            // stale slice once here and again when the refreshed tiles arrive.
+            if (!_contentRefreshPending)
+                InvalidateVisual();
             return;
         }
 
@@ -576,7 +615,10 @@ public sealed class SliceViewControl : FrameworkElement
         if (_viewSettings is not null)
             _viewSettings.Changed -= OnViewSettingsChanged;
         if (_masks is not null)
+        {
             _masks.Changed -= OnMasksChanged;
+            _masks.ContentChanged -= OnMaskContentChanged;
+        }
         if (_toolHost is not null)
         {
             _toolHost.VisualChanged -= OnToolVisualChanged;
@@ -587,15 +629,17 @@ public sealed class SliceViewControl : FrameworkElement
         _pendingMaskLoads.Clear();
         _basePixels = null;
         _baseVolume = null;
+        _maskedPixels = null;
+        _contentRefreshCts?.Cancel();
+        _contentRefreshCts?.Dispose();
+        _contentRefreshCts = null;
 
         _dragActionId = null;
         _dragButton = null;
 
         base.OnDispose();
-        _image?.Dispose();
-        _image = null;
-        _bitmap?.Dispose();
-        _bitmap = null;
+        DisposeTiles();
+        _framePixels = null;
     }
 
     protected override void OnSizeChanged(SizeChangedEventArgs e)
@@ -649,7 +693,7 @@ public sealed class SliceViewControl : FrameworkElement
     {
         if (_state.Volume is null || _state.Metadata is null)
             return true;
-        if (_bitmap is null ||
+        if (_tiles.Count == 0 ||
             _bitmapWidth != _state.PlaneWidth(_orientation) ||
             _bitmapHeight != _state.PlaneHeight(_orientation))
         {
@@ -700,10 +744,25 @@ public sealed class SliceViewControl : FrameworkElement
 
     private void OnToolVisualChanged(object? sender, EventArgs e) => PostToUi(() =>
     {
-        if (_toolHost is not null && _toolHost.BitmapVersion != _lastBitmapVersion)
-            RebuildAndPaint();
-        else
+        if (_toolHost is null)
+        {
             InvalidateVisual();
+            return;
+        }
+
+        var slice = _state.HasVolume ? _state.PlaneSlice(_orientation) : 0;
+        var bitmapVersion = _toolHost.GetBitmapVersion(_orientation, slice);
+        var visualVersion = _toolHost.GetVisualVersion(_orientation, slice);
+        if (bitmapVersion != _lastBitmapVersion)
+        {
+            _lastVisualVersion = visualVersion;
+            RebuildAndPaint();
+        }
+        else if (visualVersion != _lastVisualVersion)
+        {
+            _lastVisualVersion = visualVersion;
+            InvalidateVisual();
+        }
     });
 
     private void OnToolChanged(object? sender, EventArgs e)
@@ -834,24 +893,56 @@ public sealed class SliceViewControl : FrameworkElement
         if (width <= 0 || height <= 0)
             return;
 
-        if (_bitmap is not null && _bitmapWidth == width && _bitmapHeight == height)
+        if (_tiles.Count > 0 && _bitmapWidth == width && _bitmapHeight == height)
             return;
 
-        _image?.Dispose();
-        _bitmap?.Dispose();
-        _bitmap = new WriteableBitmap(width, height, clear: false, hasAlpha: false);
+        DisposeTiles();
+        for (var y0 = 0; y0 < height; y0 += TileEdge)
+        for (var x0 = 0; x0 < width; x0 += TileEdge)
+        {
+            var tileWidth = Math.Min(TileEdge, width - x0);
+            var tileHeight = Math.Min(TileEdge, height - y0);
+            var tileBitmap = new WriteableBitmap(tileWidth, tileHeight, clear: false, hasAlpha: false);
+            var tileImage = GetGraphicsFactory().CreateImageView(tileBitmap);
+            _tiles.Add(new ImageTile
+            {
+                X0 = x0,
+                Y0 = y0,
+                Width = tileWidth,
+                Height = tileHeight,
+                Bitmap = tileBitmap,
+                Image = tileImage,
+            });
+        }
+
         _bitmapWidth = width;
         _bitmapHeight = height;
         _basePixels = null;
         _baseVolume = null;
-        _image = GetGraphicsFactory().CreateImageView(_bitmap);
+        _maskedPixels = null;
+        _framePixels = null;
+        _maskedPixelsDirty = true;
+        _pendingContentDirtyRect = null;
         if (BitmapNeedsRebuild())
             RebuildBitmap();
     }
 
+    private void DisposeTiles()
+    {
+        foreach (var tile in _tiles)
+        {
+            tile.Image?.Dispose();
+            tile.Image = null;
+            tile.Bitmap?.Dispose();
+            tile.Bitmap = null;
+        }
+        _tiles.Clear();
+    }
+
     private void RebuildBitmap()
     {
-        if (_state.Volume is null || _state.Metadata is null || _bitmap is null)
+        CancelContentRefresh();
+        if (_state.Volume is null || _state.Metadata is null || _tiles.Count == 0)
             return;
 
         var width = _bitmapWidth;
@@ -877,23 +968,83 @@ public sealed class SliceViewControl : FrameworkElement
             _baseSlice = slice;
             _baseCurveMode = _state.CurveMode;
             _baseCurve = _state.Curve;
+            _maskedPixelsDirty = true;
         }
 
-        using var ctx = _bitmap.LockForWrite();
-        Span<uint> pixels = ctx.PixelsUInt32;
-        // Mask/brush updates reuse the cached grayscale slice instead of evaluating the display
-        // curve for every pixel on every pointer move.
-        _basePixels.AsSpan(0, pixelCount).CopyTo(pixels);
+        // Masks change only on commit/undo/metadata events, not on every brush preview move. Keep
+        // the base + mask composite cached and reuse it while a stroke preview is being dragged.
+        if (_maskedPixels is null || _maskedPixels.Length != pixelCount)
+        {
+            _maskedPixels = new uint[pixelCount];
+            _maskedPixelsDirty = true;
+        }
+        if (_maskedPixelsDirty)
+        {
+            _basePixels.AsSpan(0, pixelCount).CopyTo(_maskedPixels);
+            RenderMaskOverlays(_maskedPixels, width, height, slice);
+            _maskedPixelsDirty = false;
+        }
 
-        RenderMaskOverlays(pixels, width, height, slice);
-        RenderToolPreviews(pixels, width, height, slice);
+        if (_framePixels is null || _framePixels.Length != pixelCount)
+            _framePixels = new uint[pixelCount];
+        _maskedPixels.AsSpan(0, pixelCount).CopyTo(_framePixels);
+        RenderToolPreviews(_framePixels, width, height, slice);
+        WriteAllTiles(_framePixels, width, height);
+        _pendingContentDirtyRect = null;
 
         _renderedVolume = volume;
         _renderedSlice = slice;
         _renderedCurveMode = _state.CurveMode;
         _renderedCurve = _state.Curve;
         if (_toolHost is not null)
-            _lastBitmapVersion = _toolHost.BitmapVersion;
+        {
+            _lastBitmapVersion = _toolHost.GetBitmapVersion(_orientation, slice);
+            _lastVisualVersion = _toolHost.GetVisualVersion(_orientation, slice);
+        }
+    }
+
+    private void WriteAllTiles(uint[] pixels, int width, int height)
+    {
+        foreach (var tile in _tiles)
+            WriteTile(tile, pixels, width);
+    }
+
+    private void WriteContentTiles(uint[] pixels, int width, int height, PlaneRect? dirtyRect)
+    {
+        if (dirtyRect is not { } rect)
+        {
+            WriteAllTiles(pixels, width, height);
+            return;
+        }
+
+        var x0 = Math.Clamp(rect.X0, 0, width);
+        var y0 = Math.Clamp(rect.Y0, 0, height);
+        var x1 = Math.Clamp(rect.X1, 0, width);
+        var y1 = Math.Clamp(rect.Y1, 0, height);
+        if (x0 >= x1 || y0 >= y1)
+            return;
+
+        foreach (var tile in _tiles)
+        {
+            var tx1 = tile.X0 + tile.Width;
+            var ty1 = tile.Y0 + tile.Height;
+            if (x1 <= tile.X0 || x0 >= tx1 || y1 <= tile.Y0 || y0 >= ty1)
+                continue;
+            WriteTile(tile, pixels, width);
+        }
+    }
+
+    private static void WriteTile(ImageTile tile, uint[] pixels, int sourceWidth)
+    {
+        if (tile.Bitmap is null)
+            return;
+        using var ctx = tile.Bitmap.LockForWrite();
+        var destination = ctx.PixelsUInt32;
+        for (var row = 0; row < tile.Height; row++)
+        {
+            var source = pixels.AsSpan((tile.Y0 + row) * sourceWidth + tile.X0, tile.Width);
+            source.CopyTo(destination.Slice(row * tile.Width, tile.Width));
+        }
     }
 
     private void RenderBasePixels(uint[] target, ReadonlyBig3DArray volume, int slice, int width, int height)
@@ -934,6 +1085,482 @@ public sealed class SliceViewControl : FrameworkElement
 
     private void OnMasksChanged(object? sender, EventArgs e) => PostToUi(SyncMasks);
 
+    private void OnMaskContentChanged(object? sender, MaskContentChangedEventArgs e) => PostToUi(() =>
+    {
+        if (!ContentChangeAffectsView(e, out var dirtyRect))
+            return;
+
+        AccumulatePendingContentDirtyRect(dirtyRect);
+        if (dirtyRect is not null &&
+            !_contentRefreshPending &&
+            CanUseLocalContentUpdate() &&
+            _pendingContentDirtyRect is { } pending &&
+            (long)(pending.X1 - pending.X0) * (pending.Y1 - pending.Y0) <= _bitmapWidth * _bitmapHeight / 4)
+        {
+            ApplyLocalContentUpdate(pending);
+            return;
+        }
+
+        ScheduleMaskContentRefresh();
+    });
+
+    private bool CanUseLocalContentUpdate()
+    {
+        if (_tiles.Count == 0 || _bitmapWidth <= 0 || _bitmapHeight <= 0)
+            return false;
+        if (_state.Volume is null || _state.Metadata is null)
+            return false;
+        if (_maskedPixelsDirty && _basePixels is null)
+            return false;
+
+        var width = _bitmapWidth;
+        var height = _bitmapHeight;
+        var slice = _state.PlaneSlice(_orientation);
+        var baseDirty =
+            _basePixels is null ||
+            _basePixels.Length != width * height ||
+            !ReferenceEquals(_baseVolume, _state.Volume) ||
+            _baseSlice != slice ||
+            _baseCurveMode != _state.CurveMode ||
+            !ReferenceEquals(_baseCurve, _state.Curve);
+        if (baseDirty)
+            return false;
+
+        if (_toolHost is not null)
+        {
+            if (_toolHost.ExternalPreviews.Count > 0)
+                return false;
+            if (_toolHost.GetSlicePreviews(_orientation, slice).Count > 0)
+                return false;
+            if (_toolHost.GetOverlay(_orientation, slice)?.Region is not null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private void ApplyLocalContentUpdate(PlaneRect rect)
+    {
+        if (_disposed || _masks is null || _state.Volume is null || _basePixels is null || _tiles.Count == 0)
+            return;
+
+        var width = _bitmapWidth;
+        var height = _bitmapHeight;
+        var x0 = Math.Clamp(rect.X0, 0, width);
+        var y0 = Math.Clamp(rect.Y0, 0, height);
+        var x1 = Math.Clamp(rect.X1, 0, width);
+        var y1 = Math.Clamp(rect.Y1, 0, height);
+        _pendingContentDirtyRect = null;
+        if (x0 >= x1 || y0 >= y1)
+            return;
+
+        var rectWidth = x1 - x0;
+        var rectHeight = y1 - y0;
+        var needed = rectWidth * rectHeight;
+        if (_localContentPixels is null || _localContentPixels.Length < needed)
+            _localContentPixels = new uint[needed];
+
+        var volume = _state.Volume;
+        var slice = _state.PlaneSlice(_orientation);
+        var basePixels = _basePixels;
+        var localPixels = _localContentPixels;
+        var layers = CollectVisibleMaskLayers(volume);
+        var orientation = _orientation;
+
+        for (var v = y0; v < y1; v++)
+        {
+            var planeRow = v * width;
+            var localRow = (v - y0) * rectWidth;
+            for (var u = x0; u < x1; u++)
+            {
+                var color = basePixels[planeRow + u];
+                foreach (var layer in layers)
+                {
+                    if (GetMaskVoxel(layer.Bitmap, orientation, slice, u, v))
+                        color = BlendColor(color, layer.Red, layer.Green, layer.Blue, layer.Alpha);
+                }
+                localPixels[localRow + (u - x0)] = color;
+            }
+        }
+
+        WriteLocalContentTiles(localPixels, width, x0, y0, rectWidth, rectHeight);
+        _maskedPixelsDirty = true;
+        _contentRefreshPending = false;
+        if (_toolHost is not null)
+        {
+            _lastBitmapVersion = _toolHost.GetBitmapVersion(_orientation, slice);
+            _lastVisualVersion = _toolHost.GetVisualVersion(_orientation, slice);
+        }
+        InvalidateVisual();
+    }
+
+    private readonly record struct MaskLayerView(
+        Big3DBitMap Bitmap,
+        uint Red,
+        uint Green,
+        uint Blue,
+        uint Alpha);
+
+    private List<MaskLayerView> CollectVisibleMaskLayers(ReadonlyBig3DArray volume)
+    {
+        var layers = new List<MaskLayerView>();
+        if (_masks is null)
+            return layers;
+        foreach (var mask in _masks.Masks)
+        {
+            if (!mask.IsVisible)
+                continue;
+            if (!_maskBitmaps.TryGetValue(mask.Id, out var cached) || !ReferenceEquals(cached.Mask, mask))
+                continue;
+            var bitmap = cached.Bitmap;
+            if (!bitmap.MatchesDimensions(volume.X, volume.Y, volume.Z))
+                continue;
+            var argb = mask.ColorArgb ?? DefaultMaskColorArgb;
+            var alpha = (uint)((argb >> 24) & 0xFF);
+            if (alpha == 0)
+                continue;
+            layers.Add(new MaskLayerView(
+                bitmap,
+                (uint)((argb >> 16) & 0xFF),
+                (uint)((argb >> 8) & 0xFF),
+                (uint)(argb & 0xFF),
+                alpha));
+        }
+        return layers;
+    }
+
+    private static bool GetMaskVoxel(
+        Big3DBitMap bitmap,
+        SliceOrientation orientation,
+        int slice,
+        int u,
+        int v) =>
+        orientation switch
+        {
+            SliceOrientation.Axial => bitmap[u, v, slice],
+            SliceOrientation.Coronal => bitmap[u, slice, v],
+            _ => bitmap[slice, u, v],
+        };
+
+    private void WriteLocalContentTiles(
+        uint[] localPixels,
+        int planeWidth,
+        int x0,
+        int y0,
+        int rectWidth,
+        int rectHeight)
+    {
+        var x1 = x0 + rectWidth;
+        var y1 = y0 + rectHeight;
+        foreach (var tile in _tiles)
+        {
+            var tx0 = Math.Max(x0, tile.X0);
+            var ty0 = Math.Max(y0, tile.Y0);
+            var tx1 = Math.Min(x1, tile.X0 + tile.Width);
+            var ty1 = Math.Min(y1, tile.Y0 + tile.Height);
+            if (tx0 >= tx1 || ty0 >= ty1 || tile.Bitmap is null)
+                continue;
+
+            using var ctx = tile.Bitmap.LockForWrite();
+            var destination = ctx.PixelsUInt32;
+            for (var v = ty0; v < ty1; v++)
+            {
+                var sourceOffset = (v - y0) * rectWidth + (tx0 - x0);
+                var destinationOffset = (v - tile.Y0) * tile.Width + (tx0 - tile.X0);
+                localPixels.AsSpan(sourceOffset, tx1 - tx0)
+                    .CopyTo(destination.Slice(destinationOffset, tx1 - tx0));
+            }
+            ctx.AddDirtyRect(tx0 - tile.X0, ty0 - tile.Y0, tx1 - tx0, ty1 - ty0);
+        }
+    }
+
+    private void AccumulatePendingContentDirtyRect(PlaneRect? dirtyRect)
+    {
+        var width = _bitmapWidth;
+        var height = _bitmapHeight;
+        if (width <= 0 || height <= 0)
+            return;
+
+        var full = new PlaneRect(0, 0, width, height);
+        PlaneRect next;
+        if (dirtyRect is { } rect)
+        {
+            next = new PlaneRect(
+                Math.Clamp(rect.X0, 0, width),
+                Math.Clamp(rect.Y0, 0, height),
+                Math.Clamp(rect.X1, 0, width),
+                Math.Clamp(rect.Y1, 0, height));
+        }
+        else
+        {
+            next = full;
+        }
+
+        if (_pendingContentDirtyRect is not { } existing)
+        {
+            _pendingContentDirtyRect = next;
+            return;
+        }
+
+        _pendingContentDirtyRect = new PlaneRect(
+            Math.Min(existing.X0, next.X0),
+            Math.Min(existing.Y0, next.Y0),
+            Math.Max(existing.X1, next.X1),
+            Math.Max(existing.Y1, next.Y1));
+    }
+
+    private bool ContentChangeAffectsView(MaskContentChangedEventArgs e, out PlaneRect? dirtyRect)
+    {
+        dirtyRect = null;
+        if (_masks is not null)
+        {
+            var mask = _masks.Masks.FirstOrDefault(m => m.Id == e.MaskId);
+            if (mask is not null && !mask.IsVisible)
+                return false;
+        }
+
+        if (e.Bounds is not { } bounds)
+            return true;
+        var slice = _state.HasVolume ? _state.PlaneSlice(_orientation) : 0;
+        bool intersects = _orientation switch
+        {
+            SliceOrientation.Axial => slice >= bounds.MinZ && slice <= bounds.MaxZ,
+            SliceOrientation.Coronal => slice >= bounds.MinY && slice <= bounds.MaxY,
+            _ => slice >= bounds.MinX && slice <= bounds.MaxX,
+        };
+        if (!intersects)
+            return false;
+
+        dirtyRect = _orientation switch
+        {
+            SliceOrientation.Axial => new PlaneRect(bounds.MinX, bounds.MinY, bounds.MaxX + 1, bounds.MaxY + 1),
+            SliceOrientation.Coronal => new PlaneRect(bounds.MinX, bounds.MinZ, bounds.MaxX + 1, bounds.MaxZ + 1),
+            _ => new PlaneRect(bounds.MinY, bounds.MinZ, bounds.MaxY + 1, bounds.MaxZ + 1),
+        };
+        return true;
+    }
+
+    private void CancelContentRefresh()
+    {
+        _contentRefreshCts?.Cancel();
+        _contentRefreshCts = null;
+        _contentRefreshPending = false;
+    }
+
+    private sealed record BlendLayerSnapshot(
+        bool[,] Region,
+        uint Red,
+        uint Green,
+        uint Blue,
+        uint Alpha,
+        SlicePreviewBounds? Bounds);
+
+    /// <summary>
+    /// V1-style live mask refresh: snapshot the slice data on the UI thread, compose the next
+    /// frame on the thread pool, and apply only the latest non-cancelled result. Rapid brush moves
+    /// cancel older refreshes instead of rebuilding all views synchronously on every pointer move.
+    /// </summary>
+    private void ScheduleMaskContentRefresh()
+    {
+        if (_disposed || _masks is null || _state.Volume is null || _state.Metadata is null || _tiles.Count == 0)
+            return;
+
+        var width = _bitmapWidth;
+        var height = _bitmapHeight;
+        if (width <= 0 || height <= 0)
+            return;
+
+        var volume = _state.Volume;
+        var slice = _state.PlaneSlice(_orientation);
+        var pixelCount = width * height;
+        var baseDirty =
+            _basePixels is null ||
+            _basePixels.Length != pixelCount ||
+            !ReferenceEquals(_baseVolume, volume) ||
+            _baseSlice != slice ||
+            _baseCurveMode != _state.CurveMode ||
+            !ReferenceEquals(_baseCurve, _state.Curve);
+        if (baseDirty ||
+            width != _state.PlaneWidth(_orientation) ||
+            height != _state.PlaneHeight(_orientation))
+        {
+            RebuildAndPaint();
+            return;
+        }
+
+        _maskedPixelsDirty = true;
+        var basePixels = _basePixels!;
+        // Snapshot live mask/overlay slices before leaving the UI thread: direct mask writes happen
+        // on the UI thread and Big3DBitMap is not thread-safe against concurrent readers.
+        var layers = SnapshotBlendLayers(volume, slice);
+
+        _contentRefreshCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _contentRefreshCts = cts;
+        _contentRefreshPending = true;
+        var ct = cts.Token;
+
+        Task.Run(() => BuildContentPixels(basePixels, width, height, layers, ct), ct)
+            .ContinueWith(
+                task =>
+                {
+                    if (task.IsCanceled || task.IsFaulted)
+                        return;
+                    PostToUi(() => ApplyContentPixels(task.Result, ct, volume, slice, width, height));
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnRanToCompletion,
+                TaskScheduler.Default);
+    }
+
+    private List<BlendLayerSnapshot> SnapshotBlendLayers(ReadonlyBig3DArray volume, int slice)
+    {
+        var layers = new List<BlendLayerSnapshot>();
+        if (_masks is not null)
+        {
+            foreach (var mask in _masks.Masks)
+            {
+                if (!mask.IsVisible)
+                    continue;
+                if (!_maskBitmaps.TryGetValue(mask.Id, out var cached) || !ReferenceEquals(cached.Mask, mask))
+                    continue;
+
+                var bitmap = cached.Bitmap;
+                if (!bitmap.MatchesDimensions(volume.X, volume.Y, volume.Z))
+                    continue;
+
+                var argb = mask.ColorArgb ?? DefaultMaskColorArgb;
+                var alpha = (uint)((argb >> 24) & 0xFF);
+                if (alpha == 0)
+                    continue;
+
+                layers.Add(new BlendLayerSnapshot(
+                    ExtractMaskSlice(bitmap, _orientation, slice),
+                    (uint)((argb >> 16) & 0xFF),
+                    (uint)((argb >> 8) & 0xFF),
+                    (uint)(argb & 0xFF),
+                    alpha,
+                    null));
+            }
+        }
+
+        if (_toolHost is not null)
+        {
+            foreach (var (bitmap, colorArgb) in _toolHost.ExternalPreviews)
+            {
+                if (!bitmap.MatchesDimensions(volume.X, volume.Y, volume.Z))
+                    continue;
+                var alpha = (uint)((colorArgb >> 24) & 0xFF);
+                if (alpha == 0)
+                    continue;
+                layers.Add(new BlendLayerSnapshot(
+                    ExtractMaskSlice(bitmap, _orientation, slice),
+                    (uint)((colorArgb >> 16) & 0xFF),
+                    (uint)((colorArgb >> 8) & 0xFF),
+                    (uint)(colorArgb & 0xFF),
+                    alpha,
+                    null));
+            }
+
+            foreach (var preview in _toolHost.GetSlicePreviews(_orientation, slice))
+            {
+                var colorArgb = preview.ColorArgb;
+                var alpha = (uint)((colorArgb >> 24) & 0xFF);
+                if (alpha == 0)
+                    continue;
+                layers.Add(new BlendLayerSnapshot(
+                    preview.Region,
+                    (uint)((colorArgb >> 16) & 0xFF),
+                    (uint)((colorArgb >> 8) & 0xFF),
+                    (uint)(colorArgb & 0xFF),
+                    alpha,
+                    preview.Bounds));
+            }
+
+            if (_toolHost.GetOverlay(_orientation, slice)?.Region is { } region)
+            {
+                var colorArgb = _toolHost.NextMaskColor;
+                layers.Add(new BlendLayerSnapshot(
+                    region,
+                    (uint)((colorArgb >> 16) & 0xFF),
+                    (uint)((colorArgb >> 8) & 0xFF),
+                    (uint)(colorArgb & 0xFF),
+                    (uint)((colorArgb >> 24) & 0xFF),
+                    null));
+            }
+        }
+
+        return layers;
+    }
+
+    private static bool[,] ExtractMaskSlice(Big3DBitMap bitmap, SliceOrientation orientation, int slice) =>
+        orientation switch
+        {
+            SliceOrientation.Axial => bitmap.GetXYSlice(slice),
+            SliceOrientation.Coronal => bitmap.GetXZSlice(slice),
+            _ => bitmap.GetYZSlice(slice),
+        };
+
+    private static uint[] BuildContentPixels(
+        uint[] basePixels,
+        int width,
+        int height,
+        List<BlendLayerSnapshot> layers,
+        CancellationToken cancellationToken)
+    {
+        var pixelCount = width * height;
+        var result = new uint[pixelCount];
+        basePixels.AsSpan(0, pixelCount).CopyTo(result);
+        foreach (var layer in layers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BlendRegion(
+                result,
+                width,
+                height,
+                layer.Region,
+                layer.Red,
+                layer.Green,
+                layer.Blue,
+                layer.Alpha,
+                layer.Bounds,
+                cancellationToken);
+        }
+        return result;
+    }
+
+    private void ApplyContentPixels(
+        uint[] pixels,
+        CancellationToken cancellationToken,
+        ReadonlyBig3DArray volume,
+        int slice,
+        int width,
+        int height)
+    {
+        if (_disposed || cancellationToken.IsCancellationRequested || _tiles.Count == 0)
+            return;
+        if (_bitmapWidth != width || _bitmapHeight != height)
+            return;
+        if (_state.Volume is null || !ReferenceEquals(_state.Volume, volume) || _state.PlaneSlice(_orientation) != slice)
+            return;
+
+        WriteContentTiles(pixels, width, height, _pendingContentDirtyRect);
+        _pendingContentDirtyRect = null;
+        _contentRefreshPending = false;
+
+        _renderedVolume = volume;
+        _renderedSlice = slice;
+        _renderedCurveMode = _state.CurveMode;
+        _renderedCurve = _state.Curve;
+        if (_toolHost is not null)
+        {
+            _lastBitmapVersion = _toolHost.GetBitmapVersion(_orientation, slice);
+            _lastVisualVersion = _toolHost.GetVisualVersion(_orientation, slice);
+        }
+        _maskedPixelsDirty = true;
+        InvalidateVisual();
+    }
+
     private void PostToUi(Action action)
     {
         if (_disposed)
@@ -958,6 +1585,7 @@ public sealed class SliceViewControl : FrameworkElement
         if (_disposed || _masks is null)
             return;
 
+        _maskedPixelsDirty = true;
         var masks = _masks.Masks;
         foreach (var id in _maskBitmaps.Keys.ToArray())
         {
@@ -1012,6 +1640,7 @@ public sealed class SliceViewControl : FrameworkElement
             return;
 
         _maskBitmaps[mask.Id] = (mask, bitmap);
+        _maskedPixelsDirty = true;
         RebuildAndPaint();
     }
 
@@ -1026,7 +1655,7 @@ public sealed class SliceViewControl : FrameworkElement
         if (_disposed)
             return;
 
-        if (_bitmap is not null &&
+        if (_tiles.Count > 0 &&
             _state.Volume is not null &&
             _state.Metadata is not null &&
             _bitmapWidth == _state.PlaneWidth(_orientation) &&
@@ -1098,7 +1727,8 @@ public sealed class SliceViewControl : FrameworkElement
                 (uint)((colorArgb >> 16) & 0xFF),
                 (uint)((colorArgb >> 8) & 0xFF),
                 (uint)(colorArgb & 0xFF),
-                alpha);
+                alpha,
+                preview.Bounds);
         }
 
         var overlay = _toolHost.GetOverlay(_orientation, slice);
@@ -1122,15 +1752,37 @@ public sealed class SliceViewControl : FrameworkElement
         uint red,
         uint green,
         uint blue,
-        uint alpha)
+        uint alpha,
+        SlicePreviewBounds? bounds = null,
+        CancellationToken cancellationToken = default)
     {
         if (region.GetLength(0) != height || region.GetLength(1) != width)
             return;
-        for (var y = 0; y < height; y++)
-        for (var x = 0; x < width; x++)
+
+        var x0 = 0;
+        var y0 = 0;
+        var x1 = width - 1;
+        var y1 = height - 1;
+        if (bounds is { } b)
         {
-            if (region[y, x])
-                BlendPixel(pixels, y * width + x, red, green, blue, alpha);
+            x0 = Math.Clamp(b.X0, 0, width - 1);
+            y0 = Math.Clamp(b.Y0, 0, height - 1);
+            x1 = Math.Clamp(b.X1, 0, width - 1);
+            y1 = Math.Clamp(b.Y1, 0, height - 1);
+            if (x0 > x1 || y0 > y1)
+                return;
+        }
+
+        var cancellable = cancellationToken.CanBeCanceled;
+        for (var y = y0; y <= y1; y++)
+        {
+            if (cancellable && (y & 15) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            for (var x = x0; x <= x1; x++)
+            {
+                if (region[y, x])
+                    BlendPixel(pixels, y * width + x, red, green, blue, alpha);
+            }
         }
     }
 
@@ -1288,15 +1940,19 @@ public sealed class SliceViewControl : FrameworkElement
         uint red,
         uint green,
         uint blue,
+        uint alpha) =>
+        pixels[index] = BlendColor(pixels[index], red, green, blue, alpha);
+
+    private static uint BlendColor(
+        uint destination,
+        uint red,
+        uint green,
+        uint blue,
         uint alpha)
     {
         if (alpha >= 255)
-        {
-            pixels[index] = 0xFF000000u | (red << 16) | (green << 8) | blue;
-            return;
-        }
+            return 0xFF000000u | (red << 16) | (green << 8) | blue;
 
-        var destination = pixels[index];
         var inverse = 255u - alpha;
         var destinationRed = (destination >> 16) & 0xFFu;
         var destinationGreen = (destination >> 8) & 0xFFu;
@@ -1304,7 +1960,7 @@ public sealed class SliceViewControl : FrameworkElement
         var outRed = (red * alpha + destinationRed * inverse + 127u) / 255u;
         var outGreen = (green * alpha + destinationGreen * inverse + 127u) / 255u;
         var outBlue = (blue * alpha + destinationBlue * inverse + 127u) / 255u;
-        pixels[index] = 0xFF000000u | (outRed << 16) | (outGreen << 8) | outBlue;
+        return 0xFF000000u | (outRed << 16) | (outGreen << 8) | outBlue;
     }
 
     private void RenderPlane<T>(T[,] plane, double maxValue, Span<uint> pixels, int width, int height)
