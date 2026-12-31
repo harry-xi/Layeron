@@ -437,3 +437,178 @@ public sealed class ContractOwnershipTests
     private static string Describe(LoadReport report) =>
         string.Join("; ", report.Failed.Select(f => $"{f.PluginId}: {f.Reason}"));
 }
+
+[TestClass]
+public sealed class ConcurrencyTests
+{
+    [TestMethod]
+    public void Concurrent_activation_of_same_candidate_creates_one_instance()
+    {
+        using var manager = new PluginManager(new TestLog());
+        var created = 0;
+        var activated = 0;
+        var start = new ManualResetEventSlim(false);
+
+        manager.Add(TestDescriptors.InProcess(
+            "same",
+            context =>
+            {
+                Interlocked.Increment(ref created);
+                return new SlowCountingPlugin(() => Interlocked.Increment(ref activated));
+            }));
+
+        var tasks = new[]
+        {
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            }),
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            })
+        };
+
+        start.Set();
+        var reports = Task.WhenAll(tasks).GetAwaiter().GetResult();
+
+        Assert.AreEqual(1, created);
+        Assert.AreEqual(1, activated);
+        Assert.IsTrue(manager.IsLoaded("same"));
+        Assert.AreEqual(1, manager.Plugins.Count(plugin => plugin.Id == "same"));
+        Assert.AreEqual(1, reports.Sum(report => report.Loaded.Count(id => id == "same")));
+    }
+
+    [TestMethod]
+    public void Concurrent_activation_of_fixture_app_registers_root_contract_once()
+    {
+        var plugins = Path.Combine(AppContext.BaseDirectory, "plugins");
+        var shared = Path.Combine(AppContext.BaseDirectory, "plugins.shared");
+        Assert.IsTrue(File.Exists(Path.Combine(shared, "Layeron.Plugin.Test.Fixtures.Contracts.dll")),
+            "The fixture contract was not deployed to plugins.shared.");
+
+        using var manager = new PluginManager(
+            new TestLog(),
+            new PluginManagerOptions { SharedPluginDirectory = shared });
+        Assert.IsNotNull(manager.AddAssembly(Path.Combine(plugins, "Layeron.Plugin.Test.Fixtures.App.dll")));
+
+        var start = new ManualResetEventSlim(false);
+        var tasks = new[]
+        {
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            }),
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            })
+        };
+
+        start.Set();
+        var reports = Task.WhenAll(tasks).GetAwaiter().GetResult();
+
+        Assert.IsTrue(manager.IsLoaded("test.app"));
+        Assert.AreEqual(1, manager.Plugins.Count(plugin => plugin.Id == "test.app"));
+        Assert.AreEqual(1, manager.ContractContexts.Count(context =>
+            context.OwnerPluginId == "test.app" && context.IsRoot));
+        Assert.AreEqual(1, reports.Sum(report => report.Loaded.Count(id => id == "test.app")));
+
+        var point = manager.GetPoint("layeron.test.observers");
+        Assert.IsNotNull(point);
+        Assert.AreEqual("test.app", point!.OwnerPluginId);
+        Assert.AreEqual(1, point.Count);
+    }
+
+    [TestMethod]
+    public void Concurrent_activation_of_different_candidates_activates_each_once()
+    {
+        using var manager = new PluginManager(new TestLog());
+        var aActivated = 0;
+        var bActivated = 0;
+
+        manager.Add(TestDescriptors.InProcess(
+            "a",
+            context => new SlowCountingPlugin(() => Interlocked.Increment(ref aActivated))));
+        manager.Add(TestDescriptors.InProcess(
+            "b",
+            context => new SlowCountingPlugin(() => Interlocked.Increment(ref bActivated))));
+
+        var start = new ManualResetEventSlim(false);
+        var tasks = new[]
+        {
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            }),
+            Task.Run(() =>
+            {
+                start.Wait();
+                return manager.LoadAll();
+            })
+        };
+
+        start.Set();
+        _ = Task.WhenAll(tasks).GetAwaiter().GetResult();
+
+        Assert.AreEqual(1, aActivated);
+        Assert.AreEqual(1, bActivated);
+        Assert.IsTrue(manager.IsLoaded("a"));
+        Assert.IsTrue(manager.IsLoaded("b"));
+        Assert.AreEqual(2, manager.Plugins.Count);
+    }
+
+    [TestMethod]
+    public void Shutdown_during_activation_rejects_the_activation()
+    {
+        using var manager = new PluginManager(new TestLog());
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+
+        manager.Add(TestDescriptors.InProcess("blocked", context =>
+        {
+            entered.Set();
+            release.Wait();
+            return new NoopPlugin();
+        }));
+
+        var load = Task.Run(() => manager.LoadAll());
+
+        try
+        {
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(10)), "Activation did not start.");
+            manager.Shutdown();
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var report = load.GetAwaiter().GetResult();
+
+        Assert.IsFalse(manager.IsLoaded("blocked"));
+        Assert.IsTrue(report.Failed.Any(failure =>
+            failure.PluginId == "blocked" && failure.Reason.Contains("shut down")));
+    }
+
+    private sealed class SlowCountingPlugin(Action onActivate) : IPlugin
+    {
+        public void Activate()
+        {
+            Thread.Sleep(50);
+            onActivate();
+        }
+    }
+
+    private sealed class NoopPlugin : IPlugin
+    {
+        public void Activate()
+        {
+        }
+    }
+}

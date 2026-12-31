@@ -50,6 +50,12 @@ public sealed class PluginManager : IDisposable
     private readonly HashSet<string> _processedDescriptors = new(StringComparer.Ordinal);
     private readonly List<PendingUnload> _pendingUnload = [];
     private readonly Lock _gate = new();
+
+    // Serializes a complete activation attempt (claim -> context -> instance -> Activate -> commit).
+    // _gate only guards state snapshots and is never held across plugin code; activation is a
+    // low-frequency UI operation, so a dedicated synchronous gate avoids exposing partial state while
+    // still matching the manager's synchronous API surface.
+    private readonly Lock _activationGate = new();
     private readonly ContractCatalog _contracts;
 
     private long _sequence;
@@ -1317,77 +1323,93 @@ public sealed class PluginManager : IDisposable
         IReadOnlyDictionary<string, PluginDescriptor> universe,
         out string? error)
     {
-        error = null;
-        PluginContext? context = null;
-        PluginLoadContext? loadContext = null;
-        ContractContext? ownContracts = null;
-
-        try
+        lock (_activationGate)
         {
-            lock (_gate)
+            // A concurrent Shutdown may have won the race while this caller waited for the
+            // activation gate. Reuse the same shutdown rejection as the public entry points.
+            ThrowIfShutdown();
+
+            error = null;
+            PluginContext? context = null;
+            PluginLoadContext? loadContext = null;
+            ContractContext? ownContracts = null;
+
+            try
             {
-                if (_active.ContainsKey(descriptor.Id))
-                    throw new InvalidOperationException($"Plugin '{descriptor.Id}' is already loaded.");
+                lock (_gate)
+                {
+                    if (_active.ContainsKey(descriptor.Id))
+                        throw new InvalidOperationException($"Plugin '{descriptor.Id}' is already loaded.");
+                }
+
+                // The context exists before the instance: it is a constructor dependency, not a
+                // parameter handed to a separate activation method.
+                context = new PluginContext(descriptor, this, Log);
+
+                if (descriptor.Factory is null)
+                    ownContracts = AcquireContractContext(descriptor, universe);
+
+                var instance = CreateInstance(descriptor, context, ownContracts, universe, ref loadContext);
+
+                if (application && instance is not IApplicationPlugin)
+                {
+                    throw new InvalidOperationException(
+                        "An application-lifetime plugin must implement IApplicationPlugin.");
+                }
+
+                if (application)
+                    ((IApplicationPlugin)instance).OnLoad();
+
+                instance.Activate();
+
+                var loaded = new PluginRuntime(
+                    descriptor,
+                    instance,
+                    context,
+                    loadContext,
+                    Interlocked.Increment(ref _sequence));
+
+                lock (_gate)
+                {
+                    if (_shutdown)
+                        throw new InvalidOperationException("The plugin manager has been shut down.");
+
+                    if (!_active.TryAdd(descriptor.Id, loaded))
+                        throw new InvalidOperationException($"Plugin '{descriptor.Id}' is already loaded.");
+
+                    _candidates.Remove(descriptor.Id);
+                }
+
+                var via = descriptor.FromLoader
+                    ? $" via source '{descriptor.SourceId}'"
+                    : string.Empty;
+                var contractVia = ownContracts is null
+                    ? string.Empty
+                    : $", publishes {ownContracts.Names.Count} contract(s)" +
+                      (ownContracts is RootContractContext ? " (root)" : string.Empty);
+
+                Log.Info($"Loaded plugin '{descriptor.Id}' ({descriptor.Lifetime}){via}{contractVia}.");
+                return loaded;
             }
-
-            // The context exists before the instance: it is a constructor dependency, not a
-            // parameter handed to a separate activation method.
-            context = new PluginContext(descriptor, this, Log);
-
-            if (descriptor.Factory is null)
-                ownContracts = AcquireContractContext(descriptor, universe);
-
-            var instance = CreateInstance(descriptor, context, ownContracts, universe, ref loadContext);
-
-            if (application && instance is not IApplicationPlugin)
+            catch (Exception ex)
             {
-                throw new InvalidOperationException(
-                    "An application-lifetime plugin must implement IApplicationPlugin.");
+                context?.Dispose();
+                loadContext?.Unload();
+
+                // Only roll back a contract context acquired by this attempt, and never while the
+                // plugin is active (for example a reentrant activation that committed first).
+                if (ownContracts is not null && !IsLoaded(descriptor.Id))
+                {
+                    if (ownContracts is RootContractContext)
+                        ForgetRootContractContext(descriptor.Id);
+                    else
+                        ReleasePluginContractContext(descriptor.Id);
+                }
+
+                error = ex.Message;
+                Log.Error($"Failed to load plugin '{descriptor.Id}': {ex.Message}", ex);
+                return null;
             }
-
-            if (application)
-                ((IApplicationPlugin)instance).OnLoad();
-
-            instance.Activate();
-
-            var loaded = new PluginRuntime(
-                descriptor,
-                instance,
-                context,
-                loadContext,
-                Interlocked.Increment(ref _sequence));
-
-            lock (_gate)
-            {
-                if (!_active.TryAdd(descriptor.Id, loaded))
-                    throw new InvalidOperationException($"Plugin '{descriptor.Id}' is already loaded.");
-
-                _candidates.Remove(descriptor.Id);
-            }
-
-            var via = descriptor.FromLoader
-                ? $" via source '{descriptor.SourceId}'"
-                : string.Empty;
-            var contractVia = ownContracts is null
-                ? string.Empty
-                : $", publishes {ownContracts.Names.Count} contract(s)" +
-                  (ownContracts is RootContractContext ? " (root)" : string.Empty);
-
-            Log.Info($"Loaded plugin '{descriptor.Id}' ({descriptor.Lifetime}){via}{contractVia}.");
-            return loaded;
-        }
-        catch (Exception ex)
-        {
-            context?.Dispose();
-            loadContext?.Unload();
-            ReleasePluginContractContext(descriptor.Id);
-
-            if (descriptor.Lifetime == PluginLifetime.Application)
-                ForgetRootContractContext(descriptor.Id);
-
-            error = ex.Message;
-            Log.Error($"Failed to load plugin '{descriptor.Id}': {ex.Message}", ex);
-            return null;
         }
     }
 
@@ -1928,8 +1950,11 @@ public sealed class PluginManager : IDisposable
 
     private void ThrowIfShutdown()
     {
-        if (_shutdown)
-            throw new InvalidOperationException("The plugin manager has been shut down.");
+        lock (_gate)
+        {
+            if (_shutdown)
+                throw new InvalidOperationException("The plugin manager has been shut down.");
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
