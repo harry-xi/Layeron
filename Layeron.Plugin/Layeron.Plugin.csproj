@@ -5,9 +5,6 @@
     UI framework, so it can be referenced by the real application without dragging scenarios along.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <RootNamespace>Layeron.Plugin</RootNamespace>
     <AssemblyName>Layeron.Plugin</AssemblyName>

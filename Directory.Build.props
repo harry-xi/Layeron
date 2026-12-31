@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    Repository-wide build defaults for the Layeron projects.
+
+    Layeron.Mew3D is an independent submodule with its own Directory.Build.props (net8.0;net10.0);
+    MSBuild stops at that file, so the properties below never reach it. The experiments folder is
+    explicitly excluded so prototypes keep their own settings untouched.
+  -->
+  <PropertyGroup Condition="!$(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)experiments')) and !$(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)Layeron.Mew3D'))">
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

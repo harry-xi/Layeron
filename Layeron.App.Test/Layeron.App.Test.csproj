@@ -1,18 +1,16 @@
 <Project Sdk="MSTest.Sdk/4.5.3">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <UseVSTest>true</UseVSTest>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Aprillz.MewUI.Headless" Version="0.23.0" />
-    <PackageReference Include="Aprillz.MewUI.Backend.Gdi" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
-    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.X11" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
-    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.MacOS" Version="0.23.0" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
+    <PackageReference Include="Aprillz.MewUI.Headless" />
+    <!-- Platform backend selected per OS; versions come from Directory.Packages.props. -->
+    <PackageReference Include="Aprillz.MewUI.Backend.Gdi" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.X11" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+    <PackageReference Include="Aprillz.MewUI.Backend.MewVG.MacOS" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
   </ItemGroup>
 
   <ItemGroup>

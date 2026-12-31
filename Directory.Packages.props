@@ -1,0 +1,33 @@
+<Project>
+
+  <!--
+    Central Package Management (CPM) for the Layeron projects.
+    Layeron.Mew3D (independent submodule with its own version property) and the experiments folder
+    are excluded so their PackageReference Version attributes keep working unchanged.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally Condition="!$(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)Layeron.Mew3D')) and !$(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)experiments'))">true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Aprillz.MewUI packages: all ship matching versions. -->
+    <PackageVersion Include="Aprillz.MewUI" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.MewDock" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.Headless" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.Core" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.Backend.Gdi" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.Backend.MewVG.X11" Version="0.23.0" />
+    <PackageVersion Include="Aprillz.MewUI.Backend.MewVG.MacOS" Version="0.23.0" />
+
+    <!-- Benchmarks -->
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+
+    <!-- Localization tooling -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+
+    <!-- SQLite storage -->
+    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.9" />
+    <PackageVersion Include="SQLitePCLRaw.provider.sqlite3" Version="2.1.11" />
+  </ItemGroup>
+
+</Project>
