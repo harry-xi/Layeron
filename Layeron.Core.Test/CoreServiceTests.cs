@@ -73,4 +73,109 @@ public sealed class CoreServiceTests
             volume,
             new VolumeMetadata(4, 3, 2, PixelElementType.Byte, new PhysicalSpacing(0, 1, 1))));
     }
+
+    [TestMethod]
+    public async Task Volume_service_snapshot_pair_stays_consistent_under_concurrent_updates()
+    {
+        var service = new VolumeService();
+        var volumeA = new Big3DArray<byte>(2, 3, 4);
+        var metadataA = new VolumeMetadata(2, 3, 4, PixelElementType.Byte, PhysicalSpacing.Unit);
+        var volumeB = new Big3DArray<byte>(5, 6, 7);
+        var metadataB = new VolumeMetadata(5, 6, 7, PixelElementType.Byte, PhysicalSpacing.Unit);
+
+        var writer = Task.Run(() =>
+        {
+            for (var i = 0; i < 4000; i++)
+            {
+                switch (i % 3)
+                {
+                    case 0:
+                        service.SetVolume(volumeA, metadataA);
+                        break;
+                    case 1:
+                        service.SetVolume(volumeB, metadataB);
+                        break;
+                    default:
+                        service.Clear();
+                        break;
+                }
+            }
+        });
+
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            for (var i = 0; i < 4000; i++)
+            {
+                if (service.TryGetSnapshot(out var volume, out var metadata))
+                {
+                    Assert.IsNotNull(volume);
+                    Assert.IsNotNull(metadata);
+                    Assert.AreEqual(volume.X, metadata.Width);
+                    Assert.AreEqual(volume.Y, metadata.Height);
+                    Assert.AreEqual(volume.Z, metadata.Depth);
+                    Assert.AreEqual(volume.ElementType, metadata.ElementType);
+                }
+                else
+                {
+                    Assert.IsNull(metadata);
+                }
+
+                var singleVolume = service.Volume;
+                if (singleVolume is not null)
+                {
+                    Assert.IsTrue(
+                        (singleVolume.X == 2 && singleVolume.Y == 3 && singleVolume.Z == 4) ||
+                        (singleVolume.X == 5 && singleVolume.Y == 6 && singleVolume.Z == 7));
+                }
+
+                var singleMetadata = service.Metadata;
+                if (singleMetadata is not null)
+                {
+                    Assert.IsTrue(
+                        (singleMetadata.Width == 2 && singleMetadata.Height == 3 && singleMetadata.Depth == 4) ||
+                        (singleMetadata.Width == 5 && singleMetadata.Height == 6 && singleMetadata.Depth == 7));
+                }
+            }
+        })).ToArray();
+
+        await Task.WhenAll([writer, .. readers]);
+    }
+
+    [TestMethod]
+    public async Task Session_service_concurrent_open_and_close_keeps_state_and_events_consistent()
+    {
+        var service = new SessionService();
+        var events = new List<SessionChangedEventArgs>();
+        var eventGate = new Lock();
+        service.Changed += (_, args) =>
+        {
+            lock (eventGate)
+                events.Add(args);
+        };
+
+        const int workerCount = 32;
+        var openTasks = Enumerable.Range(0, workerCount)
+            .Select(i => Task.Run(() => service.Open($@"C:\data\project{i}.layeron")))
+            .ToArray();
+        await Task.WhenAll(openTasks);
+
+        Assert.IsNotNull(service.Current);
+        Assert.AreEqual(workerCount, events.Count);
+        Assert.AreEqual(1, events.Count(args => args.Kind == SessionChangeKind.Opened));
+        Assert.AreEqual(workerCount - 1, events.Count(args => args.Kind == SessionChangeKind.Switched));
+        Assert.IsTrue(events.All(args => args.Current is not null));
+        Assert.IsTrue(events.Where(args => args.Kind == SessionChangeKind.Opened).All(args => args.Previous is null));
+        Assert.IsTrue(events.Where(args => args.Kind == SessionChangeKind.Switched).All(args => args.Previous is not null));
+
+        var closeTasks = Enumerable.Range(0, workerCount)
+            .Select(_ => Task.Run(service.Close))
+            .ToArray();
+        await Task.WhenAll(closeTasks);
+
+        Assert.IsNull(service.Current);
+        Assert.AreEqual(workerCount + 1, events.Count);
+        Assert.AreEqual(1, events.Count(args => args.Kind == SessionChangeKind.Closed));
+        Assert.AreEqual(1, events.Count(args => args.Current is null));
+        Assert.IsTrue(events.Single(args => args.Kind == SessionChangeKind.Closed).Previous is not null);
+    }
 }

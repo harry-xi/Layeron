@@ -145,6 +145,7 @@ public sealed class MaskEditHistory
     public const long DefaultBudgetBytes = 512L * 1024 * 1024;
 
     private readonly MaskService _service;
+    private readonly Lock _gate = new();
     private readonly Stack<IMaskHistoryCommand> _undo = new();
     private readonly Stack<IMaskHistoryCommand> _redo = new();
     private long _memoryBytes;
@@ -160,15 +161,50 @@ public sealed class MaskEditHistory
 
     public long BudgetBytes { get; }
 
-    public bool CanUndo => _undo.Count > 0 && !_busy;
+    public bool CanUndo
+    {
+        get
+        {
+            lock (_gate)
+                return _undo.Count > 0 && !_busy;
+        }
+    }
 
-    public bool CanRedo => _redo.Count > 0 && !_busy;
+    public bool CanRedo
+    {
+        get
+        {
+            lock (_gate)
+                return _redo.Count > 0 && !_busy;
+        }
+    }
 
-    public bool IsBusy => _busy;
+    public bool IsBusy
+    {
+        get
+        {
+            lock (_gate)
+                return _busy;
+        }
+    }
 
-    public string? UndoDescription => _undo.Count > 0 ? _undo.Peek().Description : null;
+    public string? UndoDescription
+    {
+        get
+        {
+            lock (_gate)
+                return _undo.Count > 0 ? _undo.Peek().Description : null;
+        }
+    }
 
-    public string? RedoDescription => _redo.Count > 0 ? _redo.Peek().Description : null;
+    public string? RedoDescription
+    {
+        get
+        {
+            lock (_gate)
+                return _redo.Count > 0 ? _redo.Peek().Description : null;
+        }
+    }
 
     public void PushExecuted(MaskBlockEdit edit)
     {
@@ -179,69 +215,113 @@ public sealed class MaskEditHistory
     public void Push(IMaskHistoryCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        _redo.Clear();
-        _undo.Push(command);
-        _memoryBytes += command.MemoryBytes;
-        Trim();
-        Changed?.Invoke(this, EventArgs.Empty);
+        lock (_gate)
+        {
+            _redo.Clear();
+            _undo.Push(command);
+            _memoryBytes += command.MemoryBytes;
+            Trim();
+        }
+
+        RaiseChanged();
     }
 
     public void PushCreatedMask(CreateMaskHistoryCommand command) => Push(command);
 
     public void Clear()
     {
-        _undo.Clear();
-        _redo.Clear();
-        _memoryBytes = 0;
-        Changed?.Invoke(this, EventArgs.Empty);
+        lock (_gate)
+        {
+            _undo.Clear();
+            _redo.Clear();
+            _memoryBytes = 0;
+        }
+
+        RaiseChanged();
     }
 
     public async Task<bool> UndoAsync(CancellationToken cancellationToken = default)
     {
-        if (_busy || _undo.Count == 0)
-            return false;
+        IMaskHistoryCommand command;
+        lock (_gate)
+        {
+            if (_busy || _undo.Count == 0)
+                return false;
 
-        _busy = true;
-        Changed?.Invoke(this, EventArgs.Empty);
+            _busy = true;
+            command = _undo.Pop();
+            _memoryBytes -= command.MemoryBytes;
+        }
+
+        RaiseChanged();
         try
         {
-            var command = _undo.Pop();
-            _memoryBytes -= command.MemoryBytes;
             if (command.IsValid)
                 await command.UndoAsync(cancellationToken).ConfigureAwait(false);
-            _redo.Push(command);
+            lock (_gate)
+                _redo.Push(command);
             return true;
+        }
+        catch
+        {
+            // The command did not apply: restore it to the undo stack with matching accounting.
+            lock (_gate)
+            {
+                _undo.Push(command);
+                _memoryBytes += command.MemoryBytes;
+                Trim();
+            }
+            throw;
         }
         finally
         {
-            _busy = false;
-            Changed?.Invoke(this, EventArgs.Empty);
+            lock (_gate)
+                _busy = false;
+            RaiseChanged();
         }
     }
 
     public async Task<bool> RedoAsync(CancellationToken cancellationToken = default)
     {
-        if (_busy || _redo.Count == 0)
-            return false;
+        IMaskHistoryCommand command;
+        lock (_gate)
+        {
+            if (_busy || _redo.Count == 0)
+                return false;
 
-        _busy = true;
-        Changed?.Invoke(this, EventArgs.Empty);
+            _busy = true;
+            command = _redo.Pop();
+        }
+
+        RaiseChanged();
         try
         {
-            var command = _redo.Pop();
             if (command.IsValid)
                 await command.RedoAsync(cancellationToken).ConfigureAwait(false);
-            _undo.Push(command);
-            _memoryBytes += command.MemoryBytes;
-            Trim();
+            lock (_gate)
+            {
+                _undo.Push(command);
+                _memoryBytes += command.MemoryBytes;
+                Trim();
+            }
             return true;
+        }
+        catch
+        {
+            // The command did not apply: restore it to the redo stack.
+            lock (_gate)
+                _redo.Push(command);
+            throw;
         }
         finally
         {
-            _busy = false;
-            Changed?.Invoke(this, EventArgs.Empty);
+            lock (_gate)
+                _busy = false;
+            RaiseChanged();
         }
     }
+
+    private void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);
 
     private void Trim()
     {

@@ -295,7 +295,7 @@ public sealed class RangeHistogramControl : FrameworkElement
         if (e.Button == MouseButton.Left && _dragHandle != 0)
         {
             _dragHandle = 0;
-            if (FindVisualRoot() is Window window)
+            if (IsMouseCaptured && FindVisualRoot() is Window window)
                 window.ReleaseMouseCapture();
             InvalidateVisual();
         }

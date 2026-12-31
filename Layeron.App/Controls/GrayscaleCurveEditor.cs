@@ -482,6 +482,8 @@ public sealed class GrayscaleCurveEditor : FrameworkElement
 
     private void ReleaseMouseCapture()
     {
+        if (!IsMouseCaptured)
+            return;
         if (FindVisualRoot() is Window window)
             window.ReleaseMouseCapture();
     }

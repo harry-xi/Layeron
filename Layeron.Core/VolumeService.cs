@@ -7,10 +7,40 @@ namespace Layeron.Core;
 public sealed class VolumeService : IVolumeService
 {
     private readonly Lock _gate = new();
+    private ReadonlyBig3DArray? _volume;
+    private VolumeMetadata? _metadata;
 
-    public ReadonlyBig3DArray? Volume { get; private set; }
+    public ReadonlyBig3DArray? Volume
+    {
+        get
+        {
+            lock (_gate)
+                return _volume;
+        }
+    }
 
-    public VolumeMetadata? Metadata { get; private set; }
+    public VolumeMetadata? Metadata
+    {
+        get
+        {
+            lock (_gate)
+                return _metadata;
+        }
+    }
+
+    /// <summary>
+    /// Reads the volume and its metadata as one consistent pair. Consumers that need both should
+    /// prefer this over reading <see cref="Volume"/> and <see cref="Metadata"/> separately.
+    /// </summary>
+    public bool TryGetSnapshot(out ReadonlyBig3DArray? volume, out VolumeMetadata? metadata)
+    {
+        lock (_gate)
+        {
+            volume = _volume;
+            metadata = _metadata;
+            return volume is not null;
+        }
+    }
 
     public event EventHandler? VolumeChanged;
 
@@ -42,8 +72,8 @@ public sealed class VolumeService : IVolumeService
 
         lock (_gate)
         {
-            Volume = volume;
-            Metadata = metadata;
+            _volume = volume;
+            _metadata = metadata;
         }
 
         VolumeChanged?.Invoke(this, EventArgs.Empty);
@@ -53,11 +83,11 @@ public sealed class VolumeService : IVolumeService
     {
         lock (_gate)
         {
-            if (Volume is null && Metadata is null)
+            if (_volume is null && _metadata is null)
                 return;
 
-            Volume = null;
-            Metadata = null;
+            _volume = null;
+            _metadata = null;
         }
 
         VolumeChanged?.Invoke(this, EventArgs.Empty);

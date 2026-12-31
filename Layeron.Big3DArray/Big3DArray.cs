@@ -32,7 +32,7 @@ namespace Layeron.Big3DArray
         public const int BlockVolumeElements = BlockEdge * BlockEdge * BlockEdge;
 
         /// <summary>Total number of storage blocks (<see cref="BlocksX"/> * <see cref="BlocksY"/> * <see cref="BlocksZ"/>).</summary>
-        public int BlockCount => BlocksX * BlocksY * BlocksZ;
+        public int BlockCount => checked(BlocksX * BlocksY * BlocksZ);
 
         /// <summary>
         /// Block index of the block containing voxel (x, y, z), in the same order as
@@ -113,9 +113,11 @@ namespace Layeron.Big3DArray
             X = x;
             Y = y;
             Z = z;
-            BlocksX = (x + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            BlocksY = (y + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            BlocksZ = (z + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
+            BlocksX = (int)((x + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            BlocksY = (int)((y + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            BlocksZ = (int)((z + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            if ((long)BlocksX * BlocksY > int.MaxValue / BlocksZ)
+                throw new ArgumentOutOfRangeException(nameof(x), "Volume contains too many blocks.");
         }
 
         /// <summary>
@@ -125,9 +127,32 @@ namespace Layeron.Big3DArray
         /// </summary>
         public void Save(string filePath, VolumeCompression compression = VolumeCompression.None)
         {
-            using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None,
-                bufferSize: 1024 * 1024);
-            SaveStream(fs, compression);
+            var tempPath = $"{filePath}.tmp-{Environment.ProcessId}";
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                    bufferSize: 1024 * 1024))
+                {
+                    SaveStream(fs, compression);
+                }
+
+                if (File.Exists(filePath))
+                    File.Delete(filePath);
+                File.Move(tempPath, filePath, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch
+                {
+                    // Preserve the original failure.
+                }
+                throw;
+            }
         }
 
         /// <summary>
@@ -191,7 +216,7 @@ namespace Layeron.Big3DArray
 
         protected ReadonlyBig3DArray(int x, int y, int z) : base(x, y, z)
         {
-            blocks = new T[BlocksX * BlocksY * BlocksZ][];
+            blocks = new T[BlockCount][];
             for (var i = 0; i < blocks.Length; i++)
                 blocks[i] = new T[VolumeIO.BlockVolume];
         }
@@ -220,10 +245,12 @@ namespace Layeron.Big3DArray
             if (!BitConverter.IsLittleEndian)
                 throw new PlatformNotSupportedException("Raw block loading requires a little-endian platform.");
 
-            var blocksX = (x + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var blocksY = (y + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var blocksZ = (z + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var expectedBlocks = blocksX * blocksY * blocksZ;
+            var blocksX = (int)((x + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            var blocksY = (int)((y + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            var blocksZ = (int)((z + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            if ((long)blocksX * blocksY > int.MaxValue / blocksZ)
+                throw new ArgumentOutOfRangeException(nameof(x), "Volume contains too many blocks.");
+            var expectedBlocks = checked(blocksX * blocksY * blocksZ);
             var expectedBytes = VolumeIO.BlockVolume * Unsafe.SizeOf<T>();
 
             if (rawBlocks.Length != expectedBlocks)
@@ -347,7 +374,7 @@ namespace Layeron.Big3DArray
             if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0)
                 throw new ArgumentOutOfRangeException(nameof(sizeX), "Region size must be positive.");
             if (x0 < 0 || y0 < 0 || z0 < 0 ||
-                x0 + sizeX > X || y0 + sizeY > Y || z0 + sizeZ > Z)
+                (long)x0 + sizeX > X || (long)y0 + sizeY > Y || (long)z0 + sizeZ > Z)
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(x0),
@@ -355,6 +382,8 @@ namespace Layeron.Big3DArray
             }
 
             var roi = new T[sizeZ, sizeY, sizeX];
+            var roiSpan = MemoryMarshal.CreateSpan(
+                ref Unsafe.As<byte, T>(ref MemoryMarshal.GetArrayDataReference(roi)), roi.Length);
             var lastX = x0 + sizeX;
             var lastY = y0 + sizeY;
             var lastZ = z0 + sizeZ;
@@ -387,10 +416,9 @@ namespace Layeron.Big3DArray
                         // Destination columns are offset by where the region starts in this block: for a
                         // region crossing a block edge the second block's columns land after the first's,
                         // not on top of them.
-                        var destinationIndex = (xs - x0);
+                        var destinationIndex = ((z - z0) * sizeY + (y - y0)) * sizeX + (xs - x0);
                         var count = xe - xs;
-                        for (var i = 0; i < count; i++)
-                            roi[z - z0, y - y0, destinationIndex + i] = block[sourceIndex + i];
+                        block.Slice(sourceIndex, count).CopyTo(roiSpan.Slice(destinationIndex, count));
                     }
                 }
             }
@@ -500,6 +528,113 @@ namespace Layeron.Big3DArray
             return slice;
         }
 
+        /// <summary>
+        /// Copy the XY-slice at the given z into a caller-owned buffer in row-major order
+        /// (<c>destination[y * X + x]</c> holds this[x, y, z]). Performs block-row span copies
+        /// and never allocates; unlike <see cref="GetXYSlice"/> this is safe on the hot path.
+        /// </summary>
+        public void CopyXYSlice(int z, Span<T> destination)
+        {
+            if ((uint)z >= (uint)Z)
+                throw new ArgumentOutOfRangeException(nameof(z));
+            var pixelCount = checked(X * Y);
+            if (destination.Length < pixelCount)
+                throw new ArgumentException($"Destination must hold at least {pixelCount} elements.", nameof(destination));
+
+            var blockZ = z / VolumeIO.BlockSize;
+            var localZ = z - blockZ * VolumeIO.BlockSize;
+            var lzBase = localZ * VolumeIO.BlockSize * VolumeIO.BlockSize;
+
+            for (var blockY = 0; blockY < BlocksY; blockY++)
+            {
+                var y0 = blockY * VolumeIO.BlockSize;
+                var rows = Math.Min(VolumeIO.BlockSize, Y - y0);
+                for (var blockX = 0; blockX < BlocksX; blockX++)
+                {
+                    var x0 = blockX * VolumeIO.BlockSize;
+                    var cols = Math.Min(VolumeIO.BlockSize, X - x0);
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
+                    for (var ly = 0; ly < rows; ly++)
+                    {
+                        var rowBase = lzBase + ly * VolumeIO.BlockSize;
+                        var destinationIndex = (y0 + ly) * X + x0;
+                        block.Slice(rowBase, cols).CopyTo(destination.Slice(destinationIndex, cols));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Copy the XZ-slice at the given y into a caller-owned buffer in row-major order
+        /// (<c>destination[z * X + x]</c> holds this[x, y, z]). No managed allocation.
+        /// </summary>
+        public void CopyXZSlice(int y, Span<T> destination)
+        {
+            if ((uint)y >= (uint)Y)
+                throw new ArgumentOutOfRangeException(nameof(y));
+            var pixelCount = checked(X * Z);
+            if (destination.Length < pixelCount)
+                throw new ArgumentException($"Destination must hold at least {pixelCount} elements.", nameof(destination));
+
+            var blockY = y / VolumeIO.BlockSize;
+            var localY = y - blockY * VolumeIO.BlockSize;
+            var lyBase = localY * VolumeIO.BlockSize;
+
+            for (var blockZ = 0; blockZ < BlocksZ; blockZ++)
+            {
+                var z0 = blockZ * VolumeIO.BlockSize;
+                var rows = Math.Min(VolumeIO.BlockSize, Z - z0);
+                for (var blockX = 0; blockX < BlocksX; blockX++)
+                {
+                    var x0 = blockX * VolumeIO.BlockSize;
+                    var cols = Math.Min(VolumeIO.BlockSize, X - x0);
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
+                    for (var lz = 0; lz < rows; lz++)
+                    {
+                        var zBase = lz * VolumeIO.BlockSize * VolumeIO.BlockSize + lyBase;
+                        var destinationIndex = (z0 + lz) * X + x0;
+                        block.Slice(zBase, cols).CopyTo(destination.Slice(destinationIndex, cols));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Copy the YZ-slice at the given x into a caller-owned buffer in row-major order
+        /// (<c>destination[z * Y + y]</c> holds this[x, y, z]). Reads strided by the block row
+        /// pitch directly from each block span; no managed allocation.
+        /// </summary>
+        public void CopyYZSlice(int x, Span<T> destination)
+        {
+            if ((uint)x >= (uint)X)
+                throw new ArgumentOutOfRangeException(nameof(x));
+            var pixelCount = checked(Y * Z);
+            if (destination.Length < pixelCount)
+                throw new ArgumentException($"Destination must hold at least {pixelCount} elements.", nameof(destination));
+
+            var blockX = x / VolumeIO.BlockSize;
+            var localX = x - blockX * VolumeIO.BlockSize;
+
+            for (var blockZ = 0; blockZ < BlocksZ; blockZ++)
+            {
+                var z0 = blockZ * VolumeIO.BlockSize;
+                var rows = Math.Min(VolumeIO.BlockSize, Z - z0);
+                for (var blockY = 0; blockY < BlocksY; blockY++)
+                {
+                    var y0 = blockY * VolumeIO.BlockSize;
+                    var cols = Math.Min(VolumeIO.BlockSize, Y - y0);
+                    var block = BlockSpan(blockX + BlocksX * (blockY + BlocksY * blockZ));
+                    for (var lz = 0; lz < rows; lz++)
+                    {
+                        var zBase = lz * VolumeIO.BlockSize * VolumeIO.BlockSize + localX;
+                        var destinationIndex = (z0 + lz) * Y + y0;
+                        for (var ly = 0; ly < cols; ly++)
+                            destination[destinationIndex + ly] = block[zBase + ly * VolumeIO.BlockSize];
+                    }
+                }
+            }
+        }
+
         protected sealed override void WriteBlocks(BinaryWriter writer)
         {
             for (var i = 0; i < BlockSpanCount; i++)
@@ -541,10 +676,12 @@ namespace Layeron.Big3DArray
                 throw new ArgumentOutOfRangeException(nameof(x), "Dimensions must be positive.");
             ArgumentNullException.ThrowIfNull(blocks);
 
-            var blocksX = (x + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var blocksY = (y + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var blocksZ = (z + VolumeIO.BlockSize - 1) / VolumeIO.BlockSize;
-            var expected = blocksX * blocksY * blocksZ;
+            var blocksX = (int)((x + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            var blocksY = (int)((y + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            var blocksZ = (int)((z + (long)VolumeIO.BlockSize - 1) / VolumeIO.BlockSize);
+            if ((long)blocksX * blocksY > int.MaxValue / blocksZ)
+                throw new ArgumentOutOfRangeException(nameof(x), "Volume contains too many blocks.");
+            var expected = checked(blocksX * blocksY * blocksZ);
 
             if (blocks.Length != expected)
             {
@@ -597,13 +734,7 @@ namespace Layeron.Big3DArray
                 {
                     var height = Math.Min(image.GetLength(0), Y);
                     var width = Math.Min(image.GetLength(1), X);
-                    for (var y = 0; y < height; y++)
-                    {
-                        for (var x = 0; x < width; x++)
-                        {
-                            this[x, y, z] = image[y, x];
-                        }
-                    }
+                    CopyXYSlice(z, image, height, width);
                 }
                 z++;
             }
@@ -655,7 +786,39 @@ namespace Layeron.Big3DArray
                     written += columns;
                 }
             }
-        }        /// <summary>
+        }
+
+        /// <summary>
+        /// Copy a clamped image slice <paramref name="values"/> (shape [height, width]) into the
+        /// storage blocks for slice <paramref name="z"/>, one contiguous row segment per block.
+        /// </summary>
+        private void CopyXYSlice(int z, T[,] values, int height, int width)
+        {
+            var elementSize = Unsafe.SizeOf<T>();
+            var stride = values.GetLength(1) * elementSize;
+            var blockZ = z / VolumeIO.BlockSize;
+            var localZ = z - blockZ * VolumeIO.BlockSize;
+            for (var y = 0; y < height; y++)
+            {
+                var rowBase = localZ * VolumeIO.BlockSize * VolumeIO.BlockSize
+                              + y % VolumeIO.BlockSize * VolumeIO.BlockSize;
+                var source = y * stride;
+                var written = 0;
+                for (var blockX = 0; blockX < BlocksX && written < width; blockX++)
+                {
+                    var columns = Math.Min(VolumeIO.BlockSize, width - written);
+                    Buffer.BlockCopy(
+                        values,
+                        source + written * elementSize,
+                        Blocks[blockX + BlocksX * (y / VolumeIO.BlockSize + BlocksY * blockZ)],
+                        rowBase * elementSize,
+                        columns * elementSize);
+                    written += columns;
+                }
+            }
+        }
+
+        /// <summary>
         /// Fill the whole 3D array using a generator function that receives coordinates (x, y, z)
         /// and returns the value to write at that position.
         /// </summary>
@@ -665,13 +828,30 @@ namespace Layeron.Big3DArray
             if (generator == null)
                 throw new ArgumentNullException(nameof(generator));
 
-            for (var z = 0; z < Z; z++)
+            var blockSize = VolumeIO.BlockSize;
+            for (var bz = 0; bz < BlocksZ; bz++)
             {
-                for (var y = 0; y < Y; y++)
+                var z0 = bz * blockSize;
+                var zEnd = Math.Min(z0 + blockSize, Z);
+                for (var by = 0; by < BlocksY; by++)
                 {
-                    for (var x = 0; x < X; x++)
+                    var y0 = by * blockSize;
+                    var yEnd = Math.Min(y0 + blockSize, Y);
+                    for (var bx = 0; bx < BlocksX; bx++)
                     {
-                        this[x, y, z] = generator(x, y, z);
+                        var x0 = bx * blockSize;
+                        var xEnd = Math.Min(x0 + blockSize, X);
+                        var block = Blocks[bx + BlocksX * (by + BlocksY * bz)];
+                        for (var z = z0; z < zEnd; z++)
+                        {
+                            var localZ = z - z0;
+                            for (var y = y0; y < yEnd; y++)
+                            {
+                                var rowBase = localZ * blockSize * blockSize + (y - y0) * blockSize;
+                                for (var x = x0; x < xEnd; x++)
+                                    block[rowBase + (x - x0)] = generator(x, y, z);
+                            }
+                        }
                     }
                 }
             }
@@ -707,9 +887,7 @@ namespace Layeron.Big3DArray
                 {
                     var h = Math.Min(img.GetLength(0), height);
                     var w = Math.Min(img.GetLength(1), width);
-                    for (var y = 0; y < h; y++)
-                        for (var x = 0; x < w; x++)
-                            array[x, y, z] = img[y, x];
+                    array.CopyXYSlice(z, img, h, w);
                 }
                 z++;
             }

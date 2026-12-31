@@ -68,7 +68,7 @@ namespace Layeron.Big3DArray
         private static ReadonlyBig3DArray ReadBody(Stream stream, ReadOnlySpan<byte> header)
         {
             var parsed = VolumeHeader.Parse(header);
-            var blockCount = parsed.BlocksX * parsed.BlocksY * parsed.BlocksZ;
+            var blockCount = checked(parsed.BlocksX * parsed.BlocksY * parsed.BlocksZ);
             using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
             return parsed.ElementType switch

@@ -28,6 +28,9 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
     private readonly Dictionary<(SlicePlane Plane, int Index), int> _sliceVisualVersions = new();
     private readonly Dictionary<string, (Big3DBitMap Bitmap, int ColorArgb)> _externalPreviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<SlicePreview>> _slicePreviews = new(StringComparer.Ordinal);
+    private (Big3DBitMap Bitmap, int ColorArgb)[] _externalPreviewSnapshot = Array.Empty<(Big3DBitMap Bitmap, int ColorArgb)>();
+    private readonly Dictionary<(SlicePlane Plane, int Index), List<SlicePreview>> _slicePreviewsBySlice = new();
+    private readonly Dictionary<(SlicePlane Plane, int Index), List<SeedMarker>> _seedMarkersBySlice = new();
     private readonly RegionAutoConnect _autoConnect = new();
     private MaskWriteMode _writeMode = MaskWriteMode.Set;
     private bool _autoConnectEnabled = true;
@@ -87,24 +90,16 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
 
     public int ActiveMaskColor => _controller.ActiveMask?.ColorArgb ?? _controller.NextMaskColor;
 
-    public IReadOnlyList<(Big3DBitMap Bitmap, int ColorArgb)> ExternalPreviews =>
-        _externalPreviews.Values.ToArray();
+    public IReadOnlyList<(Big3DBitMap Bitmap, int ColorArgb)> ExternalPreviews => _externalPreviewSnapshot;
 
     public IReadOnlyList<SlicePreview> GetSlicePreviews(SliceOrientation orientation, int slice)
     {
-        if (_slicePreviews.Count == 0)
-            return [];
+        if (_slicePreviewsBySlice.Count == 0)
+            return Array.Empty<SlicePreview>();
         var plane = PlaneOf(orientation);
-        var result = new List<SlicePreview>();
-        foreach (var previews in _slicePreviews.Values)
-        {
-            foreach (var preview in previews)
-            {
-                if (preview.Plane == plane && preview.Index == slice)
-                    result.Add(preview);
-            }
-        }
-        return result;
+        return _slicePreviewsBySlice.TryGetValue((plane, slice), out var result)
+            ? result
+            : Array.Empty<SlicePreview>();
     }
 
     public IReadOnlyList<SeedMarker> SeedMarkers => _seedMarkers;
@@ -209,10 +204,12 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
 
     public IReadOnlyList<SeedMarker> GetSeedMarkers(SliceOrientation orientation, int slice)
     {
-        if (_seedMarkers.Count == 0)
-            return [];
+        if (_seedMarkersBySlice.Count == 0)
+            return Array.Empty<SeedMarker>();
         var plane = PlaneOf(orientation);
-        return _seedMarkers.Where(marker => marker.Plane == plane && marker.Index == slice).ToArray();
+        return _seedMarkersBySlice.TryGetValue((plane, slice), out var result)
+            ? result
+            : Array.Empty<SeedMarker>();
     }
 
     public void SetExternalPreview(string owner, Big3DBitMap? bitmap, int colorArgb = unchecked((int)0x80FFD54F))
@@ -226,6 +223,9 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
         {
             _externalPreviews[owner] = (bitmap, colorArgb);
         }
+        _externalPreviewSnapshot = _externalPreviews.Count == 0
+            ? Array.Empty<(Big3DBitMap Bitmap, int ColorArgb)>()
+            : _externalPreviews.Values.ToArray();
         _globalBitmapVersion++;
         _globalVisualVersion++;
         BitmapVersion++;
@@ -245,10 +245,26 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
             _slicePreviews[owner] = previews;
         }
 
+        RebuildSlicePreviewSnapshot();
         BumpPreviewVersions(previous);
         BumpPreviewVersions(previews);
         BitmapVersion++;
         VisualChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RebuildSlicePreviewSnapshot()
+    {
+        _slicePreviewsBySlice.Clear();
+        foreach (var previews in _slicePreviews.Values)
+        {
+            foreach (var preview in previews)
+            {
+                var key = (preview.Plane, preview.Index);
+                if (!_slicePreviewsBySlice.TryGetValue(key, out var list))
+                    _slicePreviewsBySlice[key] = list = new List<SlicePreview>();
+                list.Add(preview);
+            }
+        }
     }
 
     private void BumpPreviewVersions(IReadOnlyList<SlicePreview>? previews)
@@ -277,7 +293,15 @@ public sealed class SliceToolHost : ISliceToolContext, IDisposable
 
     public void SetSeedMarkers(IReadOnlyList<SeedMarker> markers)
     {
-        _seedMarkers = markers ?? [];
+        _seedMarkers = markers ?? Array.Empty<SeedMarker>();
+        _seedMarkersBySlice.Clear();
+        foreach (var marker in _seedMarkers)
+        {
+            var key = (marker.Plane, marker.Index);
+            if (!_seedMarkersBySlice.TryGetValue(key, out var bucket))
+                _seedMarkersBySlice[key] = bucket = new List<SeedMarker>();
+            bucket.Add(marker);
+        }
         _globalVisualVersion++;
         VisualChanged?.Invoke(this, EventArgs.Empty);
     }

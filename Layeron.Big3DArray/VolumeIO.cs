@@ -118,13 +118,18 @@ namespace Layeron.Big3DArray
 
             if (x <= 0 || y <= 0 || z <= 0)
                 throw new InvalidDataException($"Unsupported data format: invalid dimensions {x}x{y}x{z}.");
-            if (blocksX != (int)((x + 63L) / VolumeIO.BlockSize) ||
-                blocksY != (int)((y + 63L) / VolumeIO.BlockSize) ||
-                blocksZ != (int)((z + 63L) / VolumeIO.BlockSize))
+            if (blocksX != (int)((x + (long)(VolumeIO.BlockSize - 1)) / VolumeIO.BlockSize) ||
+                blocksY != (int)((y + (long)(VolumeIO.BlockSize - 1)) / VolumeIO.BlockSize) ||
+                blocksZ != (int)((z + (long)(VolumeIO.BlockSize - 1)) / VolumeIO.BlockSize))
             {
                 throw new InvalidDataException(
                     $"Unsupported data format: block grid {blocksX}x{blocksY}x{blocksZ} " +
                     $"does not match dimensions {x}x{y}x{z}.");
+            }
+            if (blocksX <= 0 || blocksY <= 0 || blocksZ <= 0 ||
+                (long)blocksX * blocksY > int.MaxValue / blocksZ)
+            {
+                throw new InvalidDataException("Unsupported data format: volume contains too many blocks.");
             }
 
             return new VolumeHeader(elementType, x, y, z, blocksX, blocksY, blocksZ);

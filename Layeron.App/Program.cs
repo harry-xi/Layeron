@@ -37,13 +37,20 @@ else
         "Layeron supports Windows; Linux (X11) and macOS registration is experimental and unverified.");
 }
 
+var log = new AppLog();
+MainWindow? app = null;
+var unhandledErrorShown = false;
 Application.DispatcherUnhandledException += e =>
 {
-    Console.Error.WriteLine(e.Exception);
+    log.Error("Unhandled UI exception.", e.Exception);
+    if (!unhandledErrorShown && app is not null)
+    {
+        unhandledErrorShown = true;
+        app.ShowStatusMessage(I18n.T("tools.status.failed", "操作失败: {0}", e.Exception.Message));
+    }
     e.Handled = true;
 };
 
-var log = new AppLog();
 var localization = LocalizationBootstrap.Create(log);
 I18n.Use(localization);
 var sessionService = new SessionService();
@@ -143,14 +150,15 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-var app = new MainWindow(
+var mainWindow = new MainWindow(
     sessionService, volumeService, settingsService, inputBindings, state, plugins, log, localization, maskService,
     useCustomChrome: useCustomChrome);
+app = mainWindow;
 
 if (openSettings)
-    app.Window.Loaded += () => app.OpenSettings();
+    mainWindow.Window.Loaded += () => mainWindow.OpenSettings();
 if (openCurveEditor)
-    app.Window.Loaded += () => app.OpenCurveEditor();
+    mainWindow.Window.Loaded += () => mainWindow.OpenCurveEditor();
 
 string? tempBenchRoot = null;
 if (benchBrushMoves > 0 && openPath is not null)
@@ -168,25 +176,46 @@ if (benchBrushMoves > 0 && openPath is not null)
 // the open fail or mutate mask UI state from a worker thread.
 if (benchBrushMoves > 0)
 {
-    app.Window.Loaded += async () =>
+    mainWindow.Window.Loaded += async () =>
     {
-        if (openPath is not null)
-            await app.OpenProjectAsync(openPath);
-        new BrushStrokeBenchmark(app, maskService, benchBrushMoves).Run(app.Window.Close);
+        try
+        {
+            if (openPath is not null)
+                await mainWindow.OpenProjectAsync(openPath);
+        }
+        catch (Exception ex)
+        {
+            log.Error($"Failed to open project '{openPath}': {ex.Message}", ex);
+            mainWindow.ShowStatusMessage(I18n.T("app.status.openFailed", "Open failed: {0}", ex.Message));
+        }
+        new BrushStrokeBenchmark(mainWindow, maskService, benchBrushMoves).Run(mainWindow.Window.Close);
     };
 }
 else
 {
     if (openPath is not null)
-        app.Window.Loaded += async () => await app.OpenProjectAsync(openPath);
+    {
+        mainWindow.Window.Loaded += async () =>
+        {
+            try
+            {
+                await mainWindow.OpenProjectAsync(openPath);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"Failed to open project '{openPath}': {ex.Message}", ex);
+                mainWindow.ShowStatusMessage(I18n.T("app.status.openFailed", "Open failed: {0}", ex.Message));
+            }
+        };
+    }
 
     if (benchFrames > 0)
     {
-        new SliceFrameBenchmark(app.Window, app.State, benchFrames, randomJumps).Run(app.Window.Close);
+        new SliceFrameBenchmark(mainWindow.Window, mainWindow.State, benchFrames, randomJumps).Run(mainWindow.Window.Close);
     }
 }
 
-Application.Run(app.Window);
+Application.Run(mainWindow.Window);
 
 if (tempBenchRoot is not null)
 {

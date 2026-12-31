@@ -77,6 +77,14 @@ public sealed class MainWindow : ILayoutPresetHost
 
     private readonly TextBlock _status = new() { Text = I18n.T("app.status.ready", "Ready"), FontSize = 12 };
     private readonly TextBlock _infoDetails = new() { Text = "", FontSize = 12 };
+    private VolumeMetadata? _infoMetadataCache;
+    private int _infoPluginCountCache = -1;
+    private LocalizationService? _infoLocalizationCache;
+    private string? _infoNoVolumeCache;
+    private string? _infoSizeLine;
+    private string? _infoTypeLine;
+    private string? _infoSpacingLine;
+    private string? _infoPluginsLine;
     private readonly TextBlock _interactionHint = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly ObservableValue<bool> _physicalOn = new(true);
 
@@ -400,6 +408,20 @@ public sealed class MainWindow : ILayoutPresetHost
     public MaskEditingController MaskEditing => _maskEditing;
 
     public SliceToolHost ToolHost => _toolHost;
+
+    /// <summary>Displays a user-facing message in the status bar, marshalling to the UI thread when needed.</summary>
+    public void ShowStatusMessage(string message)
+    {
+        if (string.IsNullOrEmpty(message))
+            return;
+        var dispatcher = Application.IsRunning ? Application.Current.Dispatcher : null;
+        if (dispatcher is null || dispatcher.IsOnUIThread)
+        {
+            _status.Text = message;
+            return;
+        }
+        dispatcher.BeginInvoke(() => _status.Text = message);
+    }
 
     public GlobalGrowModel? GlobalGrowModel => _globalGrowModel;
 
@@ -1727,7 +1749,7 @@ public sealed class MainWindow : ILayoutPresetHost
     private SliceViewControl CreateSliceView(SliceOrientation orientation)
     {
         var view = new SliceViewControl(
-            _state, orientation, _inputBindings, _windowInputState, _viewSection, _maskService, _toolHost);
+            _state, orientation, _inputBindings, _windowInputState, _viewSection, _maskService, _toolHost, _log);
         _sliceViews.Add(view);
         return view;
     }
@@ -1759,27 +1781,46 @@ public sealed class MainWindow : ILayoutPresetHost
 
     private void UpdateInfo()
     {
+        var localization = I18n.Current;
         var metadata = _state.Metadata;
         if (metadata is null)
         {
-            _infoDetails.Text = I18n.T("app.info.noVolume", "No volume loaded.");
+            if (_infoNoVolumeCache is null ||
+                !ReferenceEquals(_infoLocalizationCache, localization))
+            {
+                _infoNoVolumeCache = I18n.T("app.info.noVolume", "No volume loaded.");
+                _infoLocalizationCache = localization;
+            }
+            _infoDetails.Text = _infoNoVolumeCache;
             return;
         }
 
-        var unit = string.IsNullOrWhiteSpace(metadata.Unit) ? "px" : metadata.Unit;
-        _infoDetails.Text = string.Join(
-            "\n",
-            I18n.T("app.info.size", "Size: {0} × {1} × {2}", metadata.Width, metadata.Height, metadata.Depth),
-            I18n.T("app.info.type", "Type: {0}", metadata.ElementType),
-            I18n.T(
+        var pluginCount = _plugins.Plugins.Count;
+        if (_infoSizeLine is null ||
+            !ReferenceEquals(_infoMetadataCache, metadata) ||
+            _infoPluginCountCache != pluginCount ||
+            !ReferenceEquals(_infoLocalizationCache, localization))
+        {
+            var unit = string.IsNullOrWhiteSpace(metadata.Unit) ? "px" : metadata.Unit;
+            _infoSizeLine = I18n.T("app.info.size", "Size: {0} × {1} × {2}", metadata.Width, metadata.Height, metadata.Depth);
+            _infoTypeLine = I18n.T("app.info.type", "Type: {0}", metadata.ElementType);
+            _infoSpacingLine = I18n.T(
                 "app.info.spacing",
                 "Spacing: {0} / {1} / {2} {3}",
                 metadata.Spacing.X.ToString("0.###", CultureInfo.InvariantCulture),
                 metadata.Spacing.Y.ToString("0.###", CultureInfo.InvariantCulture),
                 metadata.Spacing.Z.ToString("0.###", CultureInfo.InvariantCulture),
-                unit),
-            I18n.T("app.info.crosshair", "Crosshair: ({0}, {1}, {2})", _state.X, _state.Y, _state.Z),
-            I18n.T("app.info.loadedPlugins", "Plugins loaded: {0}", _plugins.Plugins.Count));
+                unit);
+            _infoPluginsLine = I18n.T("app.info.loadedPlugins", "Plugins loaded: {0}", pluginCount);
+            _infoMetadataCache = metadata;
+            _infoPluginCountCache = pluginCount;
+            _infoLocalizationCache = localization;
+        }
+
+        // The crosshair line changes on every slice/crosshair move; the metadata lines above stay cached.
+        var crosshairLine = I18n.T("app.info.crosshair", "Crosshair: ({0}, {1}, {2})", _state.X, _state.Y, _state.Z);
+        _infoDetails.Text =
+            $"{_infoSizeLine}\n{_infoTypeLine}\n{_infoSpacingLine}\n{crosshairLine}\n{_infoPluginsLine}";
     }
 
     private async void OpenProjectDialog()
@@ -2000,6 +2041,19 @@ public sealed class MainWindow : ILayoutPresetHost
             // Pending block writes are serialized and use the project store; let them finish before
             // the store is disposed so a close immediately after a stroke cannot lose the last edit.
             _maskService.FlushSavesAsync().GetAwaiter().GetResult();
+            if (_project is not null)
+            {
+                try
+                {
+                    // Fold the WAL back into the main database so the closed .layeron file is
+                    // self-contained without relying on leftover -wal/-shm files.
+                    _project.Checkpoint();
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"Failed to checkpoint project database on close: {ex.Message}");
+                }
+            }
         }
         catch (Exception ex)
         {

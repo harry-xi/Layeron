@@ -14,6 +14,7 @@ public sealed class MaskService : IMaskService, IDisposable
     private readonly List<Mask> _masks = [];
     private readonly Dictionary<long, HashSet<int>> _dirtyBlocks = new();
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly SemaphoreSlim _openGate = new(1, 1);
     private Task _lastSave = Task.CompletedTask;
     private IMaskStore? _store;
     private bool _disposed;
@@ -44,37 +45,48 @@ public sealed class MaskService : IMaskService, IDisposable
         ArgumentNullException.ThrowIfNull(store);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        Close();
-
-        var records = await Task.Run(store.ReadMasks, cancellationToken).ConfigureAwait(false);
-        var masks = records
-            .Select(record => new Mask(record, token => store.LoadMask(record.Id, token)))
-            .ToList();
-
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            _store = store;
-            _masks.Clear();
-            _masks.AddRange(masks);
-        }
-
-        foreach (var mask in masks)
-        {
-            mask.Changed += OnMaskChanged;
-            mask.ContentChanged += OnMaskContentChanged;
-        }
-        RaiseChanged();
-
+        // Serialize the whole open sequence (including Close and visible-mask loading) so a
+        // concurrent Open cannot dispose or clear masks installed by another Open.
+        await _openGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            foreach (var mask in masks.Where(mask => mask.IsVisible))
-                await mask.EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             Close();
-            throw;
+
+            var records = await Task.Run(store.ReadMasks, cancellationToken).ConfigureAwait(false);
+            var masks = records
+                .Select(record => new Mask(record, token => store.LoadMask(record.Id, token)))
+                .ToList();
+
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _store = store;
+                _masks.Clear();
+                _masks.AddRange(masks);
+            }
+
+            foreach (var mask in masks)
+            {
+                mask.Changed += OnMaskChanged;
+                mask.ContentChanged += OnMaskContentChanged;
+            }
+            RaiseChanged();
+
+            try
+            {
+                foreach (var mask in masks.Where(mask => mask.IsVisible))
+                    await mask.EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                Close();
+                throw;
+            }
+        }
+        finally
+        {
+            _openGate.Release();
         }
     }
 
@@ -229,12 +241,14 @@ public sealed class MaskService : IMaskService, IDisposable
     {
         IMaskStore? store;
         var snapshots = new List<(long Id, int[] Blocks, Big3DBitMap Snapshot)>();
+        Task previous;
+        Task saveTask;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             store = _store;
             if (store is null)
-                return _lastSave;
+                return GetIdleSaveTaskUnsafe();
 
             var words = new ulong[Big3DBitMap.BlockWordCount];
             foreach (var (id, dirty) in _dirtyBlocks)
@@ -257,56 +271,74 @@ public sealed class MaskService : IMaskService, IDisposable
                 }
                 snapshots.Add((id, blocks, snapshot));
             }
-        }
 
-        if (snapshots.Count == 0)
-            return _lastSave;
+            if (snapshots.Count == 0)
+                return GetIdleSaveTaskUnsafe();
 
-        var previous = _lastSave;
-        _lastSave = Task.Run(async () =>
-        {
-            await _saveGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            try
+            previous = _lastSave;
+            saveTask = Task.Run(async () =>
             {
+                await _saveGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
                 {
-                    await previous.ConfigureAwait(false);
+                    try
+                    {
+                        await previous.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // A failed earlier save must not prevent the current dirty snapshot from writing.
+                    }
+
+                    foreach (var snapshot in snapshots)
+                        store.SaveMaskBlocks(snapshot.Id, snapshot.Blocks, snapshot.Snapshot, cancellationToken);
                 }
                 catch
                 {
-                    // A failed earlier save must not prevent the current dirty snapshot from writing.
-                }
-
-                foreach (var snapshot in snapshots)
-                    store.SaveMaskBlocks(snapshot.Id, snapshot.Blocks, snapshot.Snapshot, cancellationToken);
-            }
-            catch
-            {
-                // Put unsaved blocks back so the next explicit save/autosave can retry them.
-                lock (_gate)
-                {
-                    if (!_disposed)
+                    // Put unsaved blocks back so the next explicit save/autosave can retry them.
+                    lock (_gate)
                     {
-                        foreach (var snapshot in snapshots)
+                        if (!_disposed)
                         {
-                            if (!_masks.Any(candidate => candidate.Id == snapshot.Id))
-                                continue;
-                            if (!_dirtyBlocks.TryGetValue(snapshot.Id, out var dirty))
-                                _dirtyBlocks[snapshot.Id] = dirty = [];
-                            foreach (var block in snapshot.Blocks)
-                                dirty.Add(block);
+                            foreach (var snapshot in snapshots)
+                            {
+                                if (!_masks.Any(candidate => candidate.Id == snapshot.Id))
+                                    continue;
+                                if (!_dirtyBlocks.TryGetValue(snapshot.Id, out var dirty))
+                                    _dirtyBlocks[snapshot.Id] = dirty = [];
+                                foreach (var block in snapshot.Blocks)
+                                    dirty.Add(block);
+                            }
                         }
                     }
+                    throw;
                 }
-                throw;
-            }
-            finally
-            {
-                _saveGate.Release();
-            }
-        }, CancellationToken.None);
-        return _lastSave;
+                finally
+                {
+                    _saveGate.Release();
+                }
+            }, CancellationToken.None);
+            _lastSave = saveTask;
+
+            // Observe background-save failures so a faulted task never surfaces as an
+            // UnobservedTaskException, while awaiters of saveTask still receive the exception.
+            _ = saveTask.ContinueWith(
+                static task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        return saveTask;
     }
+
+    /// <summary>
+    /// Returns the last save task only when awaiting it is meaningful: a successful task or one
+    /// still in flight. A stale faulted/canceled task is not rethrown to a later idle save call.
+    /// Must be called while holding <see cref="_gate"/>.
+    /// </summary>
+    private Task GetIdleSaveTaskUnsafe() =>
+        _lastSave.IsCompletedSuccessfully || !_lastSave.IsCompleted ? _lastSave : Task.CompletedTask;
 
     /// <summary>Flushes every dirty mask block and waits for the queued SQLite writes to finish.</summary>
     public async Task FlushSavesAsync(CancellationToken cancellationToken = default)

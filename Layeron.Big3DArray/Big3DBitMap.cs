@@ -78,9 +78,11 @@ namespace Layeron.Big3DArray
             _sizeX = sizeX;
             _sizeY = sizeY;
             _sizeZ = sizeZ;
-            _blocksX = (sizeX + BlockSize - 1) / BlockSize;
-            _blocksY = (sizeY + BlockSize - 1) / BlockSize;
-            _blocksZ = (sizeZ + BlockSize - 1) / BlockSize;
+            _blocksX = (int)((sizeX + (long)BlockSize - 1) / BlockSize);
+            _blocksY = (int)((sizeY + (long)BlockSize - 1) / BlockSize);
+            _blocksZ = (int)((sizeZ + (long)BlockSize - 1) / BlockSize);
+            if ((long)_blocksX * _blocksY > int.MaxValue / _blocksZ)
+                throw new ArgumentOutOfRangeException(nameof(sizeX), "Bitmap contains too many blocks.");
             _array = new Block?[_blocksX, _blocksY, _blocksZ];
         }
 
@@ -112,7 +114,7 @@ namespace Layeron.Big3DArray
         public int BlocksZ => _blocksZ;
 
         /// <summary>Total number of storage blocks.</summary>
-        public int BlockCount => _blocksX * _blocksY * _blocksZ;
+        public int BlockCount => checked(_blocksX * _blocksY * _blocksZ);
 
         /// <summary>
         /// How much of one storage block is set. Blocks are collapsed to the shared empty and full
@@ -213,7 +215,8 @@ namespace Layeron.Big3DArray
             if (values.Length != BlockVolumeElements)
                 throw new ArgumentException($"Block buffer must hold {BlockVolumeElements} values.", nameof(values));
 
-            _array[blockX, blockY, blockZ] = Block.FromValues(values);
+            GetValidExtents(blockX, blockY, blockZ, out var validX, out var validY, out var validZ);
+            _array[blockX, blockY, blockZ] = Block.FromValues(values, validX, validY, validZ);
         }
 
         /// <summary>
@@ -234,7 +237,12 @@ namespace Layeron.Big3DArray
             if (block is null)
                 destination.Clear();
             else
+            {
                 block.CopyWordsTo(destination);
+                GetValidExtents(blockX, blockY, blockZ, out var validX, out var validY, out var validZ);
+                if (validX != BlockSize || validY != BlockSize || validZ != BlockSize)
+                    Block.MaskPadding(destination, validX, validY, validZ);
+            }
         }
 
         /// <summary>
@@ -250,7 +258,8 @@ namespace Layeron.Big3DArray
             if (values.Length != BlockWordCount)
                 throw new ArgumentException($"Block buffer must hold {BlockWordCount} words.", nameof(values));
 
-            _array[blockX, blockY, blockZ] = Block.FromWords(values);
+            GetValidExtents(blockX, blockY, blockZ, out var validX, out var validY, out var validZ);
+            _array[blockX, blockY, blockZ] = Block.FromWords(values, validX, validY, validZ);
         }
 
         /// <summary>
@@ -293,7 +302,13 @@ namespace Layeron.Big3DArray
                 {
                     // Full singleton -> no-op for writing 1; copy-on-write to clear a bit.
                     if (value) return; // already one
-                    b = Block.MaterializeFromFull(lx, ly, lz);
+                    GetValidExtents(bx, by, bz, out var validX, out var validY, out var validZ);
+                    if (validX * validY * validZ == 1)
+                    {
+                        _array[bx, by, bz] = null;
+                        return;
+                    }
+                    b = Block.MaterializeFromFull(lx, ly, lz, validX, validY, validZ);
                     _array[bx, by, bz] = b;
                     return; // private normal block; neither all-zero nor all-one
                 }
@@ -302,8 +317,20 @@ namespace Layeron.Big3DArray
                     b[lx, ly, lz] = value;
                 }
 
-                if (b.IsAllZero) _array[bx, by, bz] = null;
-                else if (b.IsAllOne) _array[bx, by, bz] = Block.Full;
+                if (b.IsAllZero)
+                {
+                    _array[bx, by, bz] = null;
+                }
+                else if (b.IsAllOne)
+                {
+                    _array[bx, by, bz] = Block.Full;
+                }
+                else
+                {
+                    GetValidExtents(bx, by, bz, out var validX, out var validY, out var validZ);
+                    if (b.SetCount == validX * validY * validZ)
+                        _array[bx, by, bz] = Block.Full;
+                }
             }
         }
 
@@ -363,57 +390,7 @@ namespace Layeron.Big3DArray
                 {
                     var x0 = bx * BlockSize;
                     var blockCols = Math.Min(BlockSize, _sizeX - x0);
-                    var block = _array[bx, by, bz];
-                    if (block == null)
-                    {
-                        // Create a block only if this patch of the slice has any bit set.
-                        for (var ly = 0; ly < blockRows && block == null; ly++)
-                        {
-                            for (var lx = 0; lx < blockCols; lx++)
-                            {
-                                if (values[y0 + ly, x0 + lx])
-                                {
-                                    block = Block.CreateEmpty();
-                                    _array[bx, by, bz] = block;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (block == null)
-                            continue;
-                    }
-                    else if (ReferenceEquals(block, Block.Full))
-                    {
-                        // Never write through the shared full singleton: writing all-true into an
-                        // all-true block is a no-op, anything else goes through a private copy.
-                        var allTrue = true;
-                        for (var ly = 0; ly < blockRows && allTrue; ly++)
-                        {
-                            for (var lx = 0; lx < blockCols; lx++)
-                            {
-                                if (!values[y0 + ly, x0 + lx])
-                                {
-                                    allTrue = false;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (allTrue)
-                            continue;
-                        block = Block.MaterializeFromFull();
-                        _array[bx, by, bz] = block;
-                    }
-
-                    for (var ly = 0; ly < blockRows; ly++)
-                    {
-                        for (var lx = 0; lx < blockCols; lx++)
-                            block[lx, ly, lz] = values[y0 + ly, x0 + lx];
-                    }
-
-                    if (block.IsAllZero) _array[bx, by, bz] = null;
-                    else if (block.IsAllOne) _array[bx, by, bz] = Block.Full;
+                    ApplySlicePatch(bx, by, bz, blockRows, blockCols, values, y0, x0, SlicePlane.XY, lz);
                 }
             }
         }
@@ -472,57 +449,7 @@ namespace Layeron.Big3DArray
                 {
                     var x0 = bx * BlockSize;
                     var blockCols = Math.Min(BlockSize, _sizeX - x0);
-                    var block = _array[bx, by, bz];
-                    if (block == null)
-                    {
-                        // Create a block only if this patch of the slice has any bit set.
-                        for (var lz = 0; lz < blockRows && block == null; lz++)
-                        {
-                            for (var lx = 0; lx < blockCols; lx++)
-                            {
-                                if (values[z0 + lz, x0 + lx])
-                                {
-                                    block = Block.CreateEmpty();
-                                    _array[bx, by, bz] = block;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (block == null)
-                            continue;
-                    }
-                    else if (ReferenceEquals(block, Block.Full))
-                    {
-                        // Never write through the shared full singleton: writing all-true into an
-                        // all-true block is a no-op, anything else goes through a private copy.
-                        var allTrue = true;
-                        for (var lz = 0; lz < blockRows && allTrue; lz++)
-                        {
-                            for (var lx = 0; lx < blockCols; lx++)
-                            {
-                                if (!values[z0 + lz, x0 + lx])
-                                {
-                                    allTrue = false;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (allTrue)
-                            continue;
-                        block = Block.MaterializeFromFull();
-                        _array[bx, by, bz] = block;
-                    }
-
-                    for (var lz = 0; lz < blockRows; lz++)
-                    {
-                        for (var lx = 0; lx < blockCols; lx++)
-                            block[lx, ly, lz] = values[z0 + lz, x0 + lx];
-                    }
-
-                    if (block.IsAllZero) _array[bx, by, bz] = null;
-                    else if (block.IsAllOne) _array[bx, by, bz] = Block.Full;
+                    ApplySlicePatch(bx, by, bz, blockRows, blockCols, values, z0, x0, SlicePlane.XZ, ly);
                 }
             }
         }
@@ -581,61 +508,95 @@ namespace Layeron.Big3DArray
                 {
                     var y0 = by * BlockSize;
                     var blockCols = Math.Min(BlockSize, _sizeY - y0);
-                    var block = _array[bx, by, bz];
-                    if (block == null)
-                    {
-                        // Create a block only if this patch of the slice has any bit set.
-                        for (var lz = 0; lz < blockRows && block == null; lz++)
-                        {
-                            for (var ly = 0; ly < blockCols; ly++)
-                            {
-                                if (values[z0 + lz, y0 + ly])
-                                {
-                                    block = Block.CreateEmpty();
-                                    _array[bx, by, bz] = block;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (block == null)
-                            continue;
-                    }
-                    else if (ReferenceEquals(block, Block.Full))
-                    {
-                        // Never write through the shared full singleton: writing all-true into an
-                        // all-true block is a no-op, anything else goes through a private copy.
-                        var allTrue = true;
-                        for (var lz = 0; lz < blockRows && allTrue; lz++)
-                        {
-                            for (var ly = 0; ly < blockCols; ly++)
-                            {
-                                if (!values[z0 + lz, y0 + ly])
-                                {
-                                    allTrue = false;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (allTrue)
-                            continue;
-                        block = Block.MaterializeFromFull();
-                        _array[bx, by, bz] = block;
-                    }
-
-                    for (var lz = 0; lz < blockRows; lz++)
-                    {
-                        for (var ly = 0; ly < blockCols; ly++)
-                            block[lx, ly, lz] = values[z0 + lz, y0 + ly];
-                    }
-
-                    if (block.IsAllZero) _array[bx, by, bz] = null;
-                    else if (block.IsAllOne) _array[bx, by, bz] = Block.Full;
+                    ApplySlicePatch(bx, by, bz, blockRows, blockCols, values, z0, y0, SlicePlane.YZ, lx);
                 }
             }
         }
-        
+
+        private enum SlicePlane
+        {
+            XY,
+            XZ,
+            YZ,
+        }
+
+        /// <summary>
+        /// Shared block-patch writer for the three slice setters. <paramref name="values"/> is
+        /// indexed at [row0 + r, col0 + c] for the in-volume patch of one block; the plane selects
+        /// how (r, c, fixedLocal) maps onto block-local (lx, ly, lz). Empty blocks are created
+        /// only when the patch has a set bit, full blocks are never mutated in place, and blocks
+        /// collapse back to null / <see cref="Block.Full"/> after the write.
+        /// </summary>
+        private void ApplySlicePatch(
+            int bx, int by, int bz, int blockRows, int blockCols,
+            bool[,] values, int row0, int col0, SlicePlane plane, int fixedLocal)
+        {
+            GetValidExtents(bx, by, bz, out var validX, out var validY, out var validZ);
+            var validCount = validX * validY * validZ;
+            var block = _array[bx, by, bz];
+            if (block == null)
+            {
+                if (!PatchHasAnySet(values, row0, col0, blockRows, blockCols))
+                    return;
+                block = Block.CreateEmpty();
+                _array[bx, by, bz] = block;
+            }
+            else if (ReferenceEquals(block, Block.Full))
+            {
+                if (PatchIsAllSet(values, row0, col0, blockRows, blockCols))
+                    return;
+                block = Block.MaterializeFullExtent(validX, validY, validZ);
+                _array[bx, by, bz] = block;
+            }
+
+            switch (plane)
+            {
+                case SlicePlane.XY:
+                    for (var r = 0; r < blockRows; r++)
+                    for (var c = 0; c < blockCols; c++)
+                        block[c, r, fixedLocal] = values[row0 + r, col0 + c];
+                    break;
+                case SlicePlane.XZ:
+                    for (var r = 0; r < blockRows; r++)
+                    for (var c = 0; c < blockCols; c++)
+                        block[c, fixedLocal, r] = values[row0 + r, col0 + c];
+                    break;
+                case SlicePlane.YZ:
+                    for (var r = 0; r < blockRows; r++)
+                    for (var c = 0; c < blockCols; c++)
+                        block[fixedLocal, c, r] = values[row0 + r, col0 + c];
+                    break;
+            }
+
+            if (block.IsAllZero) _array[bx, by, bz] = null;
+            else if (block.IsAllOne || block.SetCount == validCount) _array[bx, by, bz] = Block.Full;
+        }
+
+        private void GetValidExtents(int blockX, int blockY, int blockZ, out int validX, out int validY, out int validZ)
+        {
+            validX = Math.Min(BlockSize, _sizeX - blockX * BlockSize);
+            validY = Math.Min(BlockSize, _sizeY - blockY * BlockSize);
+            validZ = Math.Min(BlockSize, _sizeZ - blockZ * BlockSize);
+        }
+
+        private static bool PatchHasAnySet(bool[,] values, int row0, int col0, int rows, int cols)
+        {
+            for (var r = 0; r < rows; r++)
+            for (var c = 0; c < cols; c++)
+                if (values[row0 + r, col0 + c])
+                    return true;
+            return false;
+        }
+
+        private static bool PatchIsAllSet(bool[,] values, int row0, int col0, int rows, int cols)
+        {
+            for (var r = 0; r < rows; r++)
+            for (var c = 0; c < cols; c++)
+                if (!values[row0 + r, col0 + c])
+                    return false;
+            return true;
+        }
+
         private int CountNonNullBlocks()
         {
             var count = 0;
@@ -748,7 +709,7 @@ namespace Layeron.Big3DArray
                 var blocksY = (int)((sizeY + (long)BlockSize - 1) / BlockSize);
                 var blocksZ = (int)((sizeZ + (long)BlockSize - 1) / BlockSize);
                 if (blocksX <= 0 || blocksY <= 0 || blocksZ <= 0 ||
-                    checked((long)blocksX * blocksY * blocksZ) > int.MaxValue)
+                    (long)blocksX * blocksY > int.MaxValue / blocksZ)
                 {
                     throw new InvalidDataException("Bitmap contains too many blocks.");
                 }
@@ -809,17 +770,20 @@ namespace Layeron.Big3DArray
             for (var y = 0; y < bitmap._blocksY; y++)
             for (var z = 0; z < bitmap._blocksZ; z++)
             {
+                var validX = Math.Min(BlockSize, bitmap._sizeX - x * BlockSize);
+                var validY = Math.Min(BlockSize, bitmap._sizeY - y * BlockSize);
+                var validZ = Math.Min(BlockSize, bitmap._sizeZ - z * BlockSize);
                 switch (stream.ReadByte())
                 {
                     case 0:
                         bitmap._array[x, y, z] = null;
                         break;
                     case 1:
-                        bitmap._array[x, y, z] = Block.Full;
+                        bitmap._array[x, y, z] = Block.FromAllOnes(validX, validY, validZ);
                         break;
                     case 2:
                         stream.ReadExactly(payload);
-                        bitmap._array[x, y, z] = Block.FromPackedBytes(payload);
+                        bitmap._array[x, y, z] = Block.FromPackedBytes(payload, validX, validY, validZ);
                         break;
                     case -1:
                         throw new EndOfStreamException("Unexpected end of bitmap stream.");
@@ -840,6 +804,7 @@ namespace Layeron.Big3DArray
 
             public bool IsAllZero => _state == 0;
             public bool IsAllOne => _state == 1;
+            public int SetCount => _setCount;
 
             private Block(byte state, ulong[]? words, int setCount)
             {
@@ -865,10 +830,17 @@ namespace Layeron.Big3DArray
             /// (index = lz * 4096 + ly * 64 + lx). Returns <c>null</c> for all-zero and
             /// <see cref="Full"/> for all-one.
             /// </summary>
-            public static Block? FromValues(ReadOnlySpan<bool> values)
+            public static Block? FromValues(ReadOnlySpan<bool> values) =>
+                FromValues(values, BlockSize, BlockSize, BlockSize);
+
+            /// <summary>
+            /// Create a block from a value buffer laid out in z - y - x order, ignoring any
+            /// out-of-volume padding positions and collapsing an in-bounds all-true block to
+            /// <see cref="Full"/>.
+            /// </summary>
+            public static Block? FromValues(ReadOnlySpan<bool> values, int validX, int validY, int validZ)
             {
                 var words = new ulong[BlockWordCount];
-                var setCount = 0;
 
                 for (var wordIndex = 0; wordIndex < BlockWordCount; wordIndex++)
                 {
@@ -879,27 +851,59 @@ namespace Layeron.Big3DArray
                             word |= 1UL << bit;
 
                     words[wordIndex] = word;
-                    setCount += BitOperations.PopCount(word);
                 }
 
-                if (setCount == 0) return null;
-                if (setCount == BlockVolume) return Full;
-                return new Block(2, words, setCount);
+                return FromWords(words, validX, validY, validZ);
             }
 
             /// <summary>
             /// Create a block from canonical packed words (word index <c>(lz &lt;&lt; 6) | ly</c>).
             /// The words are copied; returns <c>null</c> for all-zero and <see cref="Full"/> for all-one.
             /// </summary>
-            public static Block? FromWords(ReadOnlySpan<ulong> values)
+            public static Block? FromWords(ReadOnlySpan<ulong> values) =>
+                FromWords(values, BlockSize, BlockSize, BlockSize);
+
+            /// <summary>
+            /// Create a block from canonical packed words after clearing every padding bit outside
+            /// the in-volume extent (<paramref name="validX"/>, <paramref name="validY"/>,
+            /// <paramref name="validZ"/>), so edge blocks never carry set bits outside the volume.
+            /// </summary>
+            public static Block? FromWords(ReadOnlySpan<ulong> values, int validX, int validY, int validZ)
             {
+                var words = values.ToArray();
+                if (validX != BlockSize || validY != BlockSize || validZ != BlockSize)
+                    MaskPadding(words, validX, validY, validZ);
+
                 var setCount = 0;
-                foreach (var word in values)
+                foreach (var word in words)
                     setCount += BitOperations.PopCount(word);
 
                 if (setCount == 0) return null;
-                if (setCount == BlockVolume) return Full;
-                return new Block(2, values.ToArray(), setCount);
+                if (setCount == validX * validY * validZ) return Full;
+                return new Block(2, words, setCount);
+            }
+
+            /// <summary>
+            /// State 1 (all-one) represents a logically full block. It maps to the shared
+            /// <see cref="Full"/> singleton, whose padding bits are treated as 1 internally;
+            /// <see cref="Big3DBitMap.CopyBlockPacked"/> masks those padding bits out for edge
+            /// blocks so callers only ever observe zero padding.
+            /// </summary>
+            public static Block FromAllOnes(int validX, int validY, int validZ) => Full;
+
+            /// <summary>Clear every bit that lies outside the block's in-volume extent.</summary>
+            public static void MaskPadding(Span<ulong> words, int validX, int validY, int validZ)
+            {
+                var xMask = validX >= BlockSize ? ulong.MaxValue : (1UL << validX) - 1;
+                for (var lz = 0; lz < BlockSize; lz++)
+                for (var ly = 0; ly < BlockSize; ly++)
+                {
+                    var wordIndex = (lz << 6) | ly;
+                    if (lz >= validZ || ly >= validY)
+                        words[wordIndex] = 0;
+                    else if (xMask != ulong.MaxValue)
+                        words[wordIndex] &= xMask;
+                }
             }
 
             /// <summary>Copy this block's canonical packed words into <paramref name="destination"/>.</summary>
@@ -927,7 +931,7 @@ namespace Layeron.Big3DArray
             /// block and <see cref="Full"/> for an all-one block. The buffer's contents are copied, so
             /// the caller may reuse <paramref name="packed"/>.
             /// </summary>
-            public static Block? FromPackedBytes(byte[] packed)
+            public static Block? FromPackedBytes(byte[] packed, int validX, int validY, int validZ)
             {
                 if (packed.Length != PackedBlockBytes)
                     throw new ArgumentException($"Packed block must hold {PackedBlockBytes} bytes.", nameof(packed));
@@ -943,7 +947,7 @@ namespace Layeron.Big3DArray
                         words[i] = BinaryPrimitives.ReadUInt64LittleEndian(packed.AsSpan(i * 8, 8));
                 }
 
-                return FromWords(words);
+                return FromWords(words, validX, validY, validZ);
             }
 
             /// <summary>
@@ -983,23 +987,33 @@ namespace Layeron.Big3DArray
             /// <see cref="Full"/> singleton, clearing the single cell at (lx,ly,lz).
             /// The result is a normal (state 2) private block the caller may mutate.
             /// </summary>
-            public static Block MaterializeFromFull(int lx, int ly, int lz)
+            public static Block MaterializeFromFull(int lx, int ly, int lz) =>
+                MaterializeFromFull(lx, ly, lz, BlockSize, BlockSize, BlockSize);
+
+            public static Block MaterializeFromFull(int lx, int ly, int lz, int validX, int validY, int validZ)
             {
                 var words = new ulong[BlockWordCount];
                 Array.Fill(words, ulong.MaxValue);
+                if (validX != BlockSize || validY != BlockSize || validZ != BlockSize)
+                    MaskPadding(words, validX, validY, validZ);
                 words[(lz << 6) | ly] &= ~(1UL << lx);
-                return new Block(2, words, BlockVolume - 1);
+                return new Block(2, words, validX * validY * validZ - 1);
             }
 
             /// <summary>
             /// Copy-on-write: a private mutable copy of the shared <see cref="Full"/> singleton
             /// with every bit set, for callers that subsequently clear selected bits.
             /// </summary>
-            public static Block MaterializeFromFull()
+            public static Block MaterializeFromFull() =>
+                MaterializeFullExtent(BlockSize, BlockSize, BlockSize);
+
+            public static Block MaterializeFullExtent(int validX, int validY, int validZ)
             {
                 var words = new ulong[BlockWordCount];
                 Array.Fill(words, ulong.MaxValue);
-                return new Block(2, words, BlockVolume);
+                if (validX != BlockSize || validY != BlockSize || validZ != BlockSize)
+                    MaskPadding(words, validX, validY, validZ);
+                return new Block(2, words, validX * validY * validZ);
             }
 
             public bool this[int lx, int ly, int lz]

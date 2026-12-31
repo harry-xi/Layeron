@@ -189,6 +189,154 @@ public sealed class MaskServiceTests
         Assert.ThrowsAsync<InvalidOperationException>(() => service.GetBitmapAsync(1));
     }
 
+    [TestMethod]
+    public async Task Concurrent_opens_do_not_dispose_or_clear_each_others_masks()
+    {
+        var firstStore = new FakeStore();
+        firstStore.Add("First", visible: true);
+        firstStore.LoadGate = new ManualResetEventSlim(false);
+        var secondStore = new FakeStore();
+        secondStore.Add("Second", visible: true);
+        using var service = new MaskService();
+
+        var firstOpen = service.OpenAsync(firstStore);
+        Assert.IsTrue(firstStore.LoadStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        var secondOpen = service.OpenAsync(secondStore);
+        await Task.Delay(50);
+        firstStore.LoadGate.Set();
+
+        await Task.WhenAll(firstOpen, secondOpen);
+
+        var masks = service.Masks;
+        Assert.AreEqual(1, masks.Count);
+        Assert.AreEqual("Second", masks[0].Name);
+        Assert.IsTrue(masks[0].IsLoaded);
+        Assert.IsTrue(service.HasProject);
+        Assert.IsTrue(secondStore.Records.Any(record => record.Name == "Second"));
+    }
+
+    [TestMethod]
+    public async Task Undo_failure_restores_command_to_undo_stack_for_retry()
+    {
+        using var service = new MaskService();
+        var history = new MaskEditHistory(service);
+        var command = new FlakyCommand("edit");
+        history.Push(command);
+
+        Assert.IsTrue(history.CanUndo);
+        Assert.AreEqual("edit", history.UndoDescription);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => history.UndoAsync());
+        Assert.IsFalse(history.IsBusy);
+        Assert.IsTrue(history.CanUndo);
+        Assert.IsFalse(history.CanRedo);
+        Assert.AreEqual("edit", history.UndoDescription);
+        Assert.AreEqual(1, command.UndoCount);
+
+        Assert.IsTrue(await history.UndoAsync());
+        Assert.AreEqual(2, command.UndoCount);
+        Assert.IsFalse(history.CanUndo);
+        Assert.IsTrue(history.CanRedo);
+        Assert.AreEqual("edit", history.RedoDescription);
+
+        Assert.IsTrue(await history.RedoAsync());
+        Assert.AreEqual(1, command.RedoCount);
+        Assert.IsTrue(history.CanUndo);
+        Assert.IsFalse(history.CanRedo);
+    }
+
+    [TestMethod]
+    public async Task Undo_failure_preserves_memory_accounting_for_trimming()
+    {
+        using var service = new MaskService();
+        var history = new MaskEditHistory(service, budgetBytes: 25);
+        history.Push(new FlakyCommand("one", memoryBytes: 10));
+        var second = new FlakyCommand("two", memoryBytes: 10);
+        history.Push(second);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => history.UndoAsync());
+
+        // Restored "two" (10) + new "three" (10) + "one" (10) exceeds the 25-byte budget, so
+        // "one" must be trimmed. Losing "two"'s memory accounting would keep all three entries.
+        history.Push(new FlakyCommand("three", memoryBytes: 10, failNextUndo: false));
+        Assert.IsTrue(await history.UndoAsync());
+        Assert.IsTrue(await history.UndoAsync());
+        Assert.IsFalse(await history.UndoAsync());
+        Assert.IsFalse(history.CanUndo);
+        Assert.AreEqual(2, second.UndoCount);
+    }
+
+    [TestMethod]
+    public async Task Failed_save_does_not_leak_stale_exception_to_later_idle_save()
+    {
+        var store = new FakeStore();
+        var record = store.Add("Visible", visible: true);
+        using var service = new MaskService();
+        await service.OpenAsync(store);
+
+        await service.SaveBlocksAsync(record.Id, [0]);
+        store.FailNextSave = true;
+        await Assert.ThrowsAsync<IOException>(() => service.SaveDirtyAsync());
+        Assert.IsTrue(service.HasDirtyBlocks);
+
+        store.FailNextSave = false;
+        await service.SaveDirtyAsync();
+        Assert.IsFalse(service.HasDirtyBlocks);
+        Assert.AreEqual(2, store.SaveCount);
+
+        // Create another faulted save, then switch to an empty project with no dirty blocks.
+        await service.SaveBlocksAsync(record.Id, [0]);
+        store.FailNextSave = true;
+        await Assert.ThrowsAsync<IOException>(() => service.SaveDirtyAsync());
+        Assert.IsTrue(service.HasDirtyBlocks);
+
+        service.Close();
+        var emptyStore = new FakeStore();
+        await service.OpenAsync(emptyStore);
+        await service.SaveDirtyAsync();
+        await service.FlushSavesAsync();
+    }
+
+    private sealed class FlakyCommand : IMaskHistoryCommand
+    {
+        private bool _failNextUndo;
+
+        public FlakyCommand(string description, long memoryBytes = 10, bool failNextUndo = true)
+        {
+            Description = description;
+            MemoryBytes = memoryBytes;
+            _failNextUndo = failNextUndo;
+        }
+
+        public string Description { get; }
+
+        public long MemoryBytes { get; }
+
+        public bool IsValid => true;
+
+        public int UndoCount { get; private set; }
+
+        public int RedoCount { get; private set; }
+
+        public Task UndoAsync(CancellationToken cancellationToken = default)
+        {
+            UndoCount++;
+            if (_failNextUndo)
+            {
+                _failNextUndo = false;
+                throw new InvalidOperationException("Simulated undo failure.");
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task RedoAsync(CancellationToken cancellationToken = default)
+        {
+            RedoCount++;
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class FakeStore : IMaskStore
     {
         private long _nextId = 1;
@@ -199,6 +347,7 @@ public sealed class MaskServiceTests
         public int DeletedCount;
         public int SaveCount;
         public bool FailNextLoad;
+        public bool FailNextSave;
         public ManualResetEventSlim? LoadGate;
         public ManualResetEventSlim LoadStarted { get; } = new(false);
 
@@ -262,6 +411,11 @@ public sealed class MaskServiceTests
             CancellationToken cancellationToken = default)
         {
             SaveCount++;
+            if (FailNextSave)
+            {
+                FailNextSave = false;
+                throw new IOException("Simulated save failure.");
+            }
         }
 
         private void Replace(long id, MaskRecord updated)

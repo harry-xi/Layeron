@@ -66,6 +66,9 @@ public sealed class SettingsService : ISettingsService, IDisposable
                         $"and cannot also be opened as '{typeof(T).FullName}'.");
                 }
 
+                // Contract: while a section is already open, additional GetSection calls share the
+                // existing entry and its defaults; the newly supplied defaults are intentionally
+                // ignored (they do not reset or merge into the live value).
                 handle = new SectionHandle<T>(this, existing);
                 existing.Notifiers.Add(handle.Notify);
                 return handle;
@@ -155,12 +158,22 @@ public sealed class SettingsService : ISettingsService, IDisposable
 
     internal void Update(SectionEntry entry, Action<object> update)
     {
+        ArgumentNullException.ThrowIfNull(update);
         Action[] notifiers;
+
+        // The caller-supplied mutation callback runs outside _gate so plugin code can re-enter the
+        // service without deadlocking or blocking other settings access. Re-check the entry after
+        // the callback, then commit persistence and snapshot listeners under the lock.
+        lock (_gate)
+        {
+            EnsureActive(entry, null);
+        }
+
+        update(entry.Value);
 
         lock (_gate)
         {
             EnsureActive(entry, null);
-            update(entry.Value);
             PersistUnsafe(entry);
             notifiers = [.. entry.Notifiers];
         }

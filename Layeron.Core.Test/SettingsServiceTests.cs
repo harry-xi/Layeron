@@ -302,4 +302,24 @@ public sealed class SettingsServiceTests
             Assert.IsFalse(ReadDocument(temp.SettingsPath)["sections"]!.AsObject().ContainsKey("app.demo"));
         }
     }
+
+    [TestMethod]
+    public void Update_runs_caller_callback_outside_the_service_lock()
+    {
+        using var temp = new TempDirectory();
+        using var service = new SettingsService(temp.SettingsPath, TimeSpan.Zero);
+        using var section = service.GetSection("app.demo", new TestSettings());
+
+        section.Update(value =>
+        {
+            value.Name = "callback";
+            // If Update held the service lock while invoking this callback, the background
+            // SetValue would block and this wait would time out.
+            var reentered = Task.Run(() => section.SetValue("Count", 5));
+            Assert.IsTrue(reentered.Wait(TimeSpan.FromSeconds(5)));
+        });
+
+        Assert.AreEqual(5, section.Value.Count);
+        Assert.AreEqual("callback", section.Value.Name);
+    }
 }

@@ -11,6 +11,7 @@ using Layeron.Big3DArray;
 using Layeron.Contracts;
 using Layeron.Contracts.UI;
 using Layeron.Localization;
+using Layeron.Plugin;
 
 namespace Layeron.App.Controls;
 
@@ -27,12 +28,14 @@ public sealed class SliceViewControl : FrameworkElement
     private readonly ISettingsSection<ViewSettings>? _viewSettings;
     private readonly IMaskService? _masks;
     private readonly SliceToolHost? _toolHost;
+    private readonly IPluginLog? _log;
     private bool _toolDragActive;
     private MouseButton _toolDragButton;
     private int _lastBitmapVersion;
     private int _lastVisualVersion;
     private readonly Dictionary<long, (IMask Mask, Big3DBitMap Bitmap)> _maskBitmaps = [];
     private readonly Dictionary<long, IMask> _pendingMaskLoads = [];
+    private IReadOnlyList<IMask> _masksSnapshot = Array.Empty<IMask>();
     private readonly ulong[] _maskBlockWords = new ulong[Big3DBitMap.BlockWordCount];
     private bool _disposed;
 
@@ -60,6 +63,7 @@ public sealed class SliceViewControl : FrameworkElement
     private uint[]? _localContentPixels;
     private PlaneRect? _pendingContentDirtyRect;
     private bool _contentRefreshPending;
+    private long _contentGeneration;
 
     private readonly SliceViewViewport _viewport = new();
     private Point _mousePosition;
@@ -76,16 +80,29 @@ public sealed class SliceViewControl : FrameworkElement
     private bool _renderedCurveMode;
     private DisplayCurve? _renderedCurve;
     private uint[]? _basePixels;
+    private byte[]? _byteSliceScratch;
+    private ushort[]? _ushortSliceScratch;
     private ReadonlyBig3DArray? _baseVolume;
     private int _baseSlice = -1;
     private bool _baseCurveMode;
     private DisplayCurve? _baseCurve;
     private uint[]? _maskedPixels;
     private bool _maskedPixelsDirty = true;
+    private byte[]? _intensityLut;
+    private double _intensityLutMax;
+    private bool _intensityLutCurveMode;
+    private DisplayCurve? _intensityLutCurve;
     private CancellationTokenSource? _contentRefreshCts;
     private bool _lastPhysicalMode;
     private ReadonlyBig3DArray? _lastVolume;
     private VolumeMetadata? _lastMetadata;
+    private string? _describeCacheText;
+    private string? _describeNoVolumeCache;
+    private LocalizationService? _describeCacheLocalization;
+    private ReadonlyBig3DArray? _describeCacheVolume;
+    private int _describeCacheSlice;
+    private int _describeCacheDimension;
+    private double _describeCacheZoom;
 
     public SliceViewControl(
         SliceViewerState state,
@@ -94,7 +111,8 @@ public sealed class SliceViewControl : FrameworkElement
         WindowInputStateTracker? inputState = null,
         ISettingsSection<ViewSettings>? viewSettings = null,
         IMaskService? masks = null,
-        SliceToolHost? toolHost = null)
+        SliceToolHost? toolHost = null,
+        IPluginLog? log = null)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _orientation = orientation;
@@ -103,6 +121,7 @@ public sealed class SliceViewControl : FrameworkElement
         _viewSettings = viewSettings;
         _masks = masks;
         _toolHost = toolHost;
+        _log = log;
         Focusable = true;
         _lastPhysicalMode = _state.PhysicalMode;
         _lastVolume = _state.Volume;
@@ -179,12 +198,37 @@ public sealed class SliceViewControl : FrameworkElement
 
     public string Describe()
     {
+        var localization = I18n.Current;
         var metadata = _state.Metadata;
-        if (metadata is null || _state.Volume is null)
-            return I18n.T(
+        var volume = _state.Volume;
+        if (metadata is null || volume is null)
+        {
+            if (_describeNoVolumeCache is not null &&
+                ReferenceEquals(_describeCacheLocalization, localization))
+            {
+                return _describeNoVolumeCache;
+            }
+            var noVolume = I18n.T(
                 "slice.view.noVolume",
                 "{0} | no volume",
                 SliceViewerState.OrientationName(_orientation));
+            _describeNoVolumeCache = noVolume;
+            _describeCacheLocalization = localization;
+            return noVolume;
+        }
+
+        var slice = _state.PlaneSlice(_orientation);
+        var dimension = _state.DimensionOf(_orientation);
+        var zoom = _viewport.Zoom;
+        if (_describeCacheText is not null &&
+            ReferenceEquals(_describeCacheLocalization, localization) &&
+            ReferenceEquals(_describeCacheVolume, volume) &&
+            _describeCacheSlice == slice &&
+            _describeCacheDimension == dimension &&
+            _describeCacheZoom == zoom)
+        {
+            return _describeCacheText;
+        }
 
         var tabName = _orientation switch
         {
@@ -192,13 +236,20 @@ public sealed class SliceViewControl : FrameworkElement
             SliceOrientation.Coronal => I18n.T("slice.tab.coronal", "Coronal"),
             _ => I18n.T("slice.tab.sagittal", "Sagittal"),
         };
-        return I18n.T(
+        var text = I18n.T(
             "slice.view.status",
             "{0} {1}/{2} · {3:0.00}x",
             tabName,
-            _state.PlaneSlice(_orientation) + 1,
-            _state.DimensionOf(_orientation),
-            _viewport.Zoom);
+            slice + 1,
+            dimension,
+            zoom);
+        _describeCacheText = text;
+        _describeCacheLocalization = localization;
+        _describeCacheVolume = volume;
+        _describeCacheSlice = slice;
+        _describeCacheDimension = dimension;
+        _describeCacheZoom = zoom;
+        return text;
     }
 
     public void ResetView()
@@ -479,25 +530,36 @@ public sealed class SliceViewControl : FrameworkElement
             return;
         }
 
+        var needsInvalidate = false;
         if (string.Equals(_dragActionId, SliceInput.Pan, StringComparison.Ordinal))
         {
             var pos = _mousePosition;
-            _viewport.PanBy(pos.X - _lastPanPoint.X, pos.Y - _lastPanPoint.Y);
-            _lastPanPoint = pos;
+            if (pos.X != _lastPanPoint.X || pos.Y != _lastPanPoint.Y)
+            {
+                _viewport.PanBy(pos.X - _lastPanPoint.X, pos.Y - _lastPanPoint.Y);
+                _lastPanPoint = pos;
+                needsInvalidate = true;
+            }
         }
-        else if (_toolHost is { HasActiveTool: true } && _dragActionId is null &&
-                 ScreenToPlane(_mousePosition, out var hoverU, out var hoverV))
+        else if (_toolHost is { HasActiveTool: true } && _dragActionId is null)
         {
-            _toolHost.HandlePointer(
-                _orientation,
-                SlicePointerPhase.Hover,
-                hoverU,
-                hoverV,
-                SliceToolHost.ModifiersOf(e.Modifiers),
-                0);
+            if (ScreenToPlane(_mousePosition, out var hoverU, out var hoverV))
+            {
+                _toolHost.HandlePointer(
+                    _orientation,
+                    SlicePointerPhase.Hover,
+                    hoverU,
+                    hoverV,
+                    SliceToolHost.ModifiersOf(e.Modifiers),
+                    0);
+            }
+            // Active tools render pointer-dependent feedback (disc radius ring, hover overlays), so
+            // keep repainting while a tool is active even when the router did not emit a host event.
+            needsInvalidate = true;
         }
 
-        InvalidateVisual();
+        if (needsInvalidate)
+            InvalidateVisual();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -523,7 +585,7 @@ public sealed class SliceViewControl : FrameworkElement
         if (_dragButton is { } dragButton && e.Button == dragButton)
             EndDrag();
 
-        if (FindVisualRoot() is Window window)
+        if (IsMouseCaptured && FindVisualRoot() is Window window)
             window.ReleaseMouseCapture();
 
         InvalidateVisual();
@@ -627,9 +689,16 @@ public sealed class SliceViewControl : FrameworkElement
         }
         _maskBitmaps.Clear();
         _pendingMaskLoads.Clear();
+        _masksSnapshot = Array.Empty<IMask>();
+        _describeCacheText = null;
+        _describeNoVolumeCache = null;
         _basePixels = null;
+        _byteSliceScratch = null;
+        _ushortSliceScratch = null;
         _baseVolume = null;
         _maskedPixels = null;
+        _intensityLut = null;
+        _intensityLutCurve = null;
         _contentRefreshCts?.Cancel();
         _contentRefreshCts?.Dispose();
         _contentRefreshCts = null;
@@ -918,6 +987,8 @@ public sealed class SliceViewControl : FrameworkElement
         _bitmapWidth = width;
         _bitmapHeight = height;
         _basePixels = null;
+        _byteSliceScratch = null;
+        _ushortSliceScratch = null;
         _baseVolume = null;
         _maskedPixels = null;
         _framePixels = null;
@@ -960,9 +1031,12 @@ public sealed class SliceViewControl : FrameworkElement
             _baseSlice != slice ||
             _baseCurveMode != _state.CurveMode ||
             !ReferenceEquals(_baseCurve, _state.Curve);
+        if (_basePixels is null || _basePixels.Length != pixelCount)
+            _basePixels = new uint[pixelCount];
         if (baseDirty)
         {
-            _basePixels = new uint[pixelCount];
+            // RenderBasePixels overwrites every pixel of the plane, so the existing _basePixels
+            // buffer is reused across slice/curve changes instead of allocating a new one.
             RenderBasePixels(_basePixels, volume, slice, width, height);
             _baseVolume = volume;
             _baseSlice = slice;
@@ -1050,36 +1124,49 @@ public sealed class SliceViewControl : FrameworkElement
     private void RenderBasePixels(uint[] target, ReadonlyBig3DArray volume, int slice, int width, int height)
     {
         Span<uint> pixels = target;
+        var pixelCount = width * height;
         switch (volume)
         {
             case ReadonlyBig3DArray<byte> v8:
+            {
+                if (_byteSliceScratch is null || _byteSliceScratch.Length != pixelCount)
+                    _byteSliceScratch = new byte[pixelCount];
+                var scratch = _byteSliceScratch.AsSpan(0, pixelCount);
                 switch (_orientation)
                 {
                     case SliceOrientation.Axial:
-                        RenderPlane(v8.GetXYSlice(slice), 255.0, pixels, width, height);
+                        v8.CopyXYSlice(slice, scratch);
                         break;
                     case SliceOrientation.Coronal:
-                        RenderPlane(v8.GetXZSlice(slice), 255.0, pixels, width, height);
+                        v8.CopyXZSlice(slice, scratch);
                         break;
                     default:
-                        RenderPlane(v8.GetYZSlice(slice), 255.0, pixels, width, height);
+                        v8.CopyYZSlice(slice, scratch);
                         break;
                 }
+                RenderPlane(scratch, 255.0, pixels, width, height);
                 break;
+            }
             case ReadonlyBig3DArray<ushort> v16:
+            {
+                if (_ushortSliceScratch is null || _ushortSliceScratch.Length != pixelCount)
+                    _ushortSliceScratch = new ushort[pixelCount];
+                var scratch = _ushortSliceScratch.AsSpan(0, pixelCount);
                 switch (_orientation)
                 {
                     case SliceOrientation.Axial:
-                        RenderPlane(v16.GetXYSlice(slice), 65535.0, pixels, width, height);
+                        v16.CopyXYSlice(slice, scratch);
                         break;
                     case SliceOrientation.Coronal:
-                        RenderPlane(v16.GetXZSlice(slice), 65535.0, pixels, width, height);
+                        v16.CopyXZSlice(slice, scratch);
                         break;
                     default:
-                        RenderPlane(v16.GetYZSlice(slice), 65535.0, pixels, width, height);
+                        v16.CopyYZSlice(slice, scratch);
                         break;
                 }
+                RenderPlane(scratch, 65535.0, pixels, width, height);
                 break;
+            }
         }
     }
 
@@ -1143,6 +1230,10 @@ public sealed class SliceViewControl : FrameworkElement
     {
         if (_disposed || _masks is null || _state.Volume is null || _basePixels is null || _tiles.Count == 0)
             return;
+
+        // A local write supersedes any in-flight background refresh; cancel it and bump the content
+        // generation so a late frame from an older refresh can never overwrite these fresh tiles.
+        CancelContentRefresh();
 
         var width = _bitmapWidth;
         var height = _bitmapHeight;
@@ -1345,6 +1436,7 @@ public sealed class SliceViewControl : FrameworkElement
         _contentRefreshCts?.Cancel();
         _contentRefreshCts = null;
         _contentRefreshPending = false;
+        _contentGeneration++;
     }
 
     private sealed record BlendLayerSnapshot(
@@ -1399,6 +1491,7 @@ public sealed class SliceViewControl : FrameworkElement
         _contentRefreshCts = cts;
         _contentRefreshPending = true;
         var ct = cts.Token;
+        var generation = ++_contentGeneration;
 
         Task.Run(() => BuildContentPixels(basePixels, width, height, layers, ct), ct)
             .ContinueWith(
@@ -1406,7 +1499,7 @@ public sealed class SliceViewControl : FrameworkElement
                 {
                     if (task.IsCanceled || task.IsFaulted)
                         return;
-                    PostToUi(() => ApplyContentPixels(task.Result, ct, volume, slice, width, height));
+                    PostToUi(() => ApplyContentPixels(task.Result, ct, volume, slice, width, height, generation));
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnRanToCompletion,
@@ -1418,7 +1511,7 @@ public sealed class SliceViewControl : FrameworkElement
         var layers = new List<BlendLayerSnapshot>();
         if (_masks is not null)
         {
-            foreach (var mask in _masks.Masks)
+            foreach (var mask in _masksSnapshot)
             {
                 if (!mask.IsVisible)
                     continue;
@@ -1535,9 +1628,12 @@ public sealed class SliceViewControl : FrameworkElement
         ReadonlyBig3DArray volume,
         int slice,
         int width,
-        int height)
+        int height,
+        long generation)
     {
         if (_disposed || cancellationToken.IsCancellationRequested || _tiles.Count == 0)
+            return;
+        if (generation != _contentGeneration)
             return;
         if (_bitmapWidth != width || _bitmapHeight != height)
             return;
@@ -1547,6 +1643,7 @@ public sealed class SliceViewControl : FrameworkElement
         WriteContentTiles(pixels, width, height, _pendingContentDirtyRect);
         _pendingContentDirtyRect = null;
         _contentRefreshPending = false;
+        _contentRefreshCts = null;
 
         _renderedVolume = volume;
         _renderedSlice = slice;
@@ -1586,7 +1683,7 @@ public sealed class SliceViewControl : FrameworkElement
             return;
 
         _maskedPixelsDirty = true;
-        var masks = _masks.Masks;
+        var masks = _masksSnapshot = _masks.Masks;
         foreach (var id in _maskBitmaps.Keys.ToArray())
         {
             if (!masks.Any(mask => mask.Id == id && ReferenceEquals(mask, _maskBitmaps[id].Mask)))
@@ -1622,8 +1719,9 @@ public sealed class SliceViewControl : FrameworkElement
             var bitmap = await mask.EnsureLoadedAsync().ConfigureAwait(false);
             PostToUi(() => CompleteMaskLoad(mask, bitmap));
         }
-        catch
+        catch (Exception ex)
         {
+            _log?.Error($"Failed to load mask {mask.Id} ('{mask.Name}'): {ex.Message}", ex);
             PostToUi(() => AbandonMaskLoad(mask));
         }
     }
@@ -1673,7 +1771,7 @@ public sealed class SliceViewControl : FrameworkElement
             return;
 
         var volume = _state.Volume;
-        foreach (var mask in _masks.Masks)
+        foreach (var mask in _masksSnapshot)
         {
             if (!mask.IsVisible)
                 continue;
@@ -1963,23 +2061,47 @@ public sealed class SliceViewControl : FrameworkElement
         return 0xFF000000u | (outRed << 16) | (outGreen << 8) | outBlue;
     }
 
-    private void RenderPlane<T>(T[,] plane, double maxValue, Span<uint> pixels, int width, int height)
-        where T : unmanaged, System.Numerics.INumber<T>
+    private byte[] GetIntensityLookupTable(double maxValue)
     {
         var curve = _state.Curve;
         var useCurve = _state.CurveMode;
-
-        for (var v = 0; v < height; v++)
+        if (_intensityLut is { } cached &&
+            _intensityLutMax == maxValue &&
+            _intensityLutCurveMode == useCurve &&
+            ReferenceEquals(_intensityLutCurve, curve))
         {
-            var row = v * width;
-            for (var u = 0; u < width; u++)
-            {
-                double raw = double.CreateChecked(plane[v, u]);
-                double t = raw / maxValue;
-                double mapped = useCurve ? curve.Evaluate(t) : t;
-                var gray = (int)Math.Round(Math.Clamp(mapped, 0.0, 1.0) * 255.0);
-                pixels[row + u] = 0xFF000000u | ((uint)gray << 16) | ((uint)gray << 8) | (uint)gray;
-            }
+            return cached;
+        }
+
+        // The voxel value domain is fixed by the element type (byte = 256 entries, ushort = 65536),
+        // so every raw value maps directly regardless of block layout or sparse value ranges.
+        var size = maxValue <= 255.0 ? 256 : 65536;
+        var table = new byte[size];
+        for (var i = 0; i < size; i++)
+        {
+            double t = i / maxValue;
+            double mapped = useCurve ? curve.Evaluate(t) : t;
+            table[i] = (byte)(int)Math.Round(Math.Clamp(mapped, 0.0, 1.0) * 255.0);
+        }
+
+        _intensityLut = table;
+        _intensityLutMax = maxValue;
+        _intensityLutCurveMode = useCurve;
+        _intensityLutCurve = curve;
+        return table;
+    }
+
+    private void RenderPlane<T>(ReadOnlySpan<T> plane, double maxValue, Span<uint> pixels, int width, int height)
+        where T : unmanaged, System.Numerics.INumber<T>
+    {
+        var lookup = GetIntensityLookupTable(maxValue);
+        var pixelCount = width * height;
+
+        // plane is row-major with width = width and height = height, so the linear layout matches pixels.
+        for (var i = 0; i < pixelCount; i++)
+        {
+            var gray = lookup[int.CreateChecked(plane[i])];
+            pixels[i] = 0xFF000000u | ((uint)gray << 16) | ((uint)gray << 8) | gray;
         }
     }
 }
